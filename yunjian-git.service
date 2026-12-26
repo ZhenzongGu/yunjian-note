@@ -4,6 +4,8 @@ After=yunjian.service
 Requires=yunjian.service
 PartOf=yunjian.service
 [Service]
+StandardOutput=append:%h/yunjian/yunjian.log
+StandardError=inherit
 Environment=YJ_CACHE=%t/yunjian-cache
 WorkingDirectory=%h/yunjian
 ExecStart=%h/yunjian/yunjian worker

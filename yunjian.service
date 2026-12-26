@@ -3,6 +3,8 @@ Description=Yunjian LAN Notebook
 StartLimitIntervalSec=0
 Wants=yunjian-git.service
 [Service]
+StandardOutput=append:%h/yunjian/yunjian.log
+StandardError=inherit
 RuntimeDirectory=yunjian-cache
 RuntimeDirectoryMode=0700
 RuntimeDirectoryPreserve=no

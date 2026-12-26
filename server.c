@@ -14,7 +14,7 @@
 #include <string.h>
 #include <time.h>
 #include <arpa/inet.h>
-static char authority[32],origin_url[48],redirect_url[50];
+static char authority[272],origin_url[288],redirect_url[290];
 #define MB (1024*1024)
 static sqlite3 *db;
 static char generation[33];
@@ -171,8 +171,52 @@ static void route(Req *r,void *unused){
 static struct bufferevent *tls(struct event_base *base,void *ctx){
  return bufferevent_openssl_socket_new(base,-1,SSL_new(ctx),BUFFEREVENT_SSL_ACCEPTING,BEV_OPT_CLOSE_ON_FREE);
 }
+#include <openssl/x509v3.h>
+#include <openssl/err.h>
+static SSL_CTX *load_tls(const char *name){
+ SSL_CTX *ctx=SSL_CTX_new(TLS_server_method());
+ X509_STORE_CTX *verify=X509_STORE_CTX_new();
+ STACK_OF(X509) *chain=NULL;
+ if(!ctx||!verify||!SSL_CTX_set_default_verify_paths(ctx)||
+ !SSL_CTX_use_certificate_chain_file(ctx,"certs/nas.pem")||
+ !SSL_CTX_use_PrivateKey_file(ctx,"certs/nas.key",SSL_FILETYPE_PEM)||
+ !SSL_CTX_check_private_key(ctx))goto fail;
+ X509 *leaf=SSL_CTX_get0_certificate(ctx);
+ SSL_CTX_get0_chain_certs(ctx,&chain);
+ if(X509_self_signed(leaf,0)!=0||X509_check_ca(leaf)!=0){
+ fprintf(stderr,"A CA-issued server certificate is required.\n");goto fail;
+ }
+ if(!X509_STORE_CTX_init(verify,SSL_CTX_get_cert_store(ctx),leaf,chain)||
+ !X509_STORE_CTX_set_purpose(verify,X509_PURPOSE_SSL_SERVER))goto fail;
+ X509_VERIFY_PARAM *param=X509_STORE_CTX_get0_param(verify);
+ X509_VERIFY_PARAM_set_hostflags(param,X509_CHECK_FLAG_NEVER_CHECK_SUBJECT);
+ struct in_addr ip;
+ if(inet_pton(AF_INET,name,&ip)==1){
+ if(!X509_VERIFY_PARAM_set1_ip_asc(param,name))goto fail;
+ }else if(!X509_VERIFY_PARAM_set1_host(param,name,0))goto fail;
+ if(X509_verify_cert(verify)!=1){
+ fprintf(stderr,"TLS %s: %s\n",name,X509_verify_cert_error_string(X509_STORE_CTX_get_error(verify)));goto fail;
+ }
+ X509_STORE_CTX_free(verify);return ctx;
+fail:
+ ERR_print_errors_fp(stderr);X509_STORE_CTX_free(verify);SSL_CTX_free(ctx);return NULL;
+}
 int main(int argc,char **argv){
  umask(0077);signal(SIGPIPE,SIG_IGN);
+
+ const char *host=getenv("YJ_HOST");
+ if(!host)host="127.0.0.1";
+ struct in_addr address;
+ if(inet_pton(AF_INET,host,&address)!=1||address.s_addr==INADDR_ANY){
+ fprintf(stderr,"YJ_HOST must be a specific IPv4 address\n");return 1;
+ }
+ const char *name=getenv("YJ_NAME");
+ if(!name||!*name)name=host;
+ if(strlen(name)>253||strspn(name,"abcdefghijklmnopqrstuvwxyz0123456789.-")!=strlen(name))return 1;
+ if(argc==2&&!strcmp(argv[1],"check")){
+ SSL_CTX *test=load_tls(name);if(!test)return 1;
+ SSL_CTX_free(test);printf("HTTPS OK https://%s:10443/\n",name);return 0;
+ }
  const char *cache=getenv("YJ_CACHE");
  int background=argc==2&&!strcmp(argv[1],"worker");
  if(!cache||*cache!='/'||(argc!=1&&!background))return 1;
@@ -185,18 +229,11 @@ int main(int argc,char **argv){
  if(sqlite3_step(token)!=SQLITE_ROW)return 1;
  snprintf(generation,sizeof generation,"%s",sqlite3_column_text(token,0));
  sqlite3_finalize(token);
- const char *host=getenv("YJ_HOST");
- if(!host)host="127.0.0.1";
- struct in_addr address;
- if(inet_pton(AF_INET,host,&address)!=1||address.s_addr==INADDR_ANY){
- fprintf(stderr,"YJ_HOST must be a specific IPv4 address\n");return 1;
- }
- snprintf(authority,sizeof authority,"%s:10443",host);
+ snprintf(authority,sizeof authority,"%s:10443",name);
  snprintf(origin_url,sizeof origin_url,"https://%s",authority);
  snprintf(redirect_url,sizeof redirect_url,"%s/",origin_url);
  struct event_base *base=event_base_new();
- SSL_CTX *ctx=SSL_CTX_new(TLS_server_method());
- if(!ctx||!SSL_CTX_use_certificate_chain_file(ctx,"certs/nas.pem")||!SSL_CTX_use_PrivateKey_file(ctx,"certs/nas.key",SSL_FILETYPE_PEM)||!SSL_CTX_check_private_key(ctx))return 1;
+ SSL_CTX *ctx=load_tls(name);if(!ctx)return 1;
  for(int i=0;i<2;i++){
   struct evhttp *h=evhttp_new(base);
   if(i)evhttp_set_bevcb(h,tls,ctx);

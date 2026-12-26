@@ -26,41 +26,33 @@ sudo apt-get install git openssh-client coreutils ca-certificates openssl
 git clone https://github.com/ZhenzongGu/yunjian-note.git "$HOME/yunjian"
 cd "$HOME/yunjian"
 sha256sum -c bin/SHA256SUMS
-install -m 0755 bin/yunjian-linux-x86_64 ./yunjian
-mkdir -p certs "$HOME/.config/systemd/user"
-chmod 700 certs
+mkdir -p certs
 ```
 
-私有工具仓库也可使用已授权的 SSH 地址克隆。将下例 IP 换成 NAS 实际地址。未配置时只监听 127.0.0.1。访问地址、请求来源和证书 IP 必须一致。当前版本不支持直接使用域名或通配监听地址。
+### 复制证书后启动
+
+将受信任 CA 签发的服务器证书链放到 `~/yunjian/certs/nas.pem`（PEM，服务器证书在前，后接中间证书），对应的无口令 PEM 私钥放到 `~/yunjian/certs/nas.key`。系统及浏览器都需信任签发 CA。不接受自签服务器证书。证书与配置不会进入 Git 或临时缓存。
+
+在 ~/yunjian 下执行，替换示例 IP 和域名。域名必须解析到 NAS，且与证书 SAN 匹配。
 
 ```sh
-cd "$HOME/yunjian"
-IP=192.168.1.50
-printf 'YJ_HOST=%s\n' "$IP" > yunjian.env
+./yj.sh start 192.168.1.50 notes.example.com
 ```
 
-把由可信 CA 签发、SAN 含上述 IP 的 PEM 证书链和对应私钥分别放在 certs/nas.pem、certs/nas.key，私钥需能由服务账号非交互读取。若仅在自有测试网络使用，可在没有现有证书时生成自签证书。
+浏览器打开 https://notes.example.com:10443/ 。证书包含对应 IP SAN 时也可省略域名，运行 `./yj.sh start 192.168.1.50`。首次启动会安装用户服务并记住配置，以后只需 `./yj.sh start`。不传地址且无配置时仅监听 127.0.0.1。
 
-```sh
-if [ ! -e certs/nas.key ] && [ ! -e certs/nas.pem ]; then
-  (umask 077; openssl req -x509 -newkey rsa:3072 -nodes -days 365 \
-    -keyout certs/nas.key -out certs/nas.pem -subj "/CN=$IP" \
-    -addext "subjectAltName=IP:$IP")
-fi
-chmod 600 certs/nas.key
-openssl x509 -in certs/nas.pem -noout -fingerprint -sha256
-```
+| 命令 | 作用 |
+| --- | --- |
+| `./yj.sh check` | 检查程序校验值、证书链、有效期、地址和私钥 |
+| `./yj.sh start` | 启动网页和 Git 后台 |
+| `./yj.sh restart` | 重新检查并重启，清空缓存。可附新 IP 和域名 |
+| `./yj.sh stop` | 停止并清空缓存 |
+| `./yj.sh status` | 查看两个服务状态 |
+| `./yj.sh logs` | 最近 100 行日志（yunjian.log） |
+| `./yj.sh logs -f` | 持续查看日志，Ctrl+C 退出查看 |
+| `./yj.sh enable` / `./yj.sh disable` | 首次启动后启用或关闭用户服务自启动 |
 
-使用自签证书时，通过可信渠道核对指纹，只将公有证书导入获授权客户端的信任存储。切勿分发私钥或跳过证书检查。
-
-```sh
-install -m 0644 yunjian.service yunjian-git.service "$HOME/.config/systemd/user/"
-systemctl --user daemon-reload
-systemctl --user enable --now yunjian.service
-systemctl --user is-active yunjian.service yunjian-git.service
-```
-
-主服务自动拉起后台服务。若要登出后保持运行，由管理员为专用账号启用 loginctl enable-linger。浏览器访问示例地址 https://192.168.1.50:10443/ 。
+需要 Bash、sha256sum 和 systemd 用户会话。若要登出后保持运行，由管理员为专用账号启用 loginctl enable-linger。替换证书后执行 check，再确认笔记均已推送，最后 restart。配置保存在 yunjian.env。仅使用小写域名。服务无登录认证，域名访问也应限制在可信网络。
 
 ## 使用
 
@@ -81,6 +73,8 @@ systemctl --user is-active yunjian.service yunjian-git.service
 ```sh
 sudo apt-get install build-essential libevent-dev libsqlite3-dev libssl-dev
 bash compile.sh
+mv yunjian bin/yunjian-linux-x86_64
+sha256sum bin/yunjian-linux-x86_64 > bin/SHA256SUMS
 ```
 
 仅修改前端或 wave.c 时需重新生成 www/。使用 Node.js 24、npm 和 tar，依赖安装到独立临时目录。
@@ -94,7 +88,7 @@ NODE_PATH="$YJ_DEPS/node_modules" node web.cjs
 
 ## 运维
 
-- 查看日志可运行 `journalctl --user -u yunjian -u yunjian-git -n 80`。启动失败请检查 IP、端口、证书、私钥权限和用户会话。
+- 查看日志可运行 `./yj.sh logs`。启动失败请检查 IP、端口、证书、私钥权限和用户会话。
 - systemd 在用户运行目录创建 yunjian-cache，自动设置 YJ_CACHE。数据库、Git 工作副本及附件都在其中，无需指定笔记目录。没有定时备份。主服务重启前务必检查所有设备上的同步状态。
 - 升级时先确认所有笔记已推送，再停止主服务，更新代码、校验并安装新二进制、更新服务文件并重新启动。不能通过更新工具恢复未推送内容。
 - 前端第三方许可见 www/LICENSES.txt，后端依赖许可见 licenses/。仓库不包含 TLS 私钥、凭据、笔记数据库或缓存。

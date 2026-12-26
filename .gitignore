@@ -38,3 +38,4 @@
 /licenses/*
 !/licenses/*.txt
 
+!/yj.sh
