@@ -96,8 +96,9 @@ function bookMode(recover=false){
  $('#createMode').classList.toggle('on',!bind)
  $('#bookName').disabled=bind
  $('#bookLabel').hidden=bind
+ $('#gitLabel').textContent=recover?'已有云笺仓库地址（必填）':'空 Git 仓库地址（必填）'
  $('#gitUrl').required=true
- $('#submitBook').textContent=recover?'检查仓库':'创建 Git 笔记本'
+ $('#submitBook').textContent=recover?'检查仓库':'校验空仓库并创建'
  resetCheck()
  message.textContent=''
 }
@@ -114,7 +115,7 @@ $('#bookForm').onsubmit=async e=>{
  const name=$('#bookName').value.trim(),url=$('#gitUrl').value.trim()
  if(!binding&&!name){message.textContent='请填写笔记本名称';return}
  if(!url){message.textContent='请填写 Git 地址';return}
- if(!recovering&&url&&!confirm('将「'+(binding?book.name:name)+'」绑定到 '+url+' 并上传本册全部内容（含回收站及附件）。请确认仓库归属和访问权限。'))return
+ if(!recovering&&!confirm('确认在空仓库 '+url+' 中初始化笔记本「'+name+'」？'))return
  working=true;ui.inert=true
  let open
  try{
