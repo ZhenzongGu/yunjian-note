@@ -48,13 +48,12 @@ async function refreshBooks(){
  const shelf=$('#shelf')
  shelf.replaceChildren()
  $('#history').hidden=!book.url
- $('#bindMode').hidden=!bookId||!!book.url
  const panel=$('#booksList');panel.replaceChildren()
  for(const x of books){
  const row=document.createElement('div')
  shelf.append(row)
  const active=x.id===bookId
- const pick=button(row,(active?'▾  ':'▸  ')+x.name,()=>active?$('#manage').click():switchBook(x.id),x.name+' · '+(x.url?'Git':'普通笔记本')+' #'+x.id)
+ const pick=button(row,(active?'▾  ':'▸  ')+x.name,()=>active?$('#manage').click():switchBook(x.id),x.name+' · '+'Git'+' #'+x.id)
  pick.setAttribute('aria-current',String(active))
  button(row,'PDF',()=>exportBook(x),'导出「'+x.name+'」 #'+x.id+' · 导出 PDF')
  const status=x.url?x.err?gitError(x):x.pushed===x.rev?'已同步':'待同步':'普通'
@@ -70,7 +69,7 @@ async function refreshBooks(){
  if(book.pushed!==book.rev)button(info,'立即同步',async()=>{
  try{await saved();await request('push','1');message.textContent='已加入同步队列';await refreshBooks()}catch(e){message.textContent=e.message}
  })
- }else info.textContent=bookId?'临时笔记本 · 服务重启后清空':'请新建笔记本或从 Git 导入'
+ }else info.textContent='请新建笔记本或从 Git 导入'
 }
 async function switchBook(id){
  if(working)return
@@ -87,19 +86,18 @@ function resetCheck(){
  if(recovering)$('#submitBook').textContent='检查仓库'
 }
 $('#gitUrl').oninput=()=>{resetCheck();message.textContent=''}
-function bookMode(bind,recover=false){
+function bookMode(recover=false){
+ const bind=recover
  recovering=recover
  $('#recoverMode').classList.toggle('on',recover)
  $('#recoveryHelp').hidden=!recover
  $('#normalHelp').hidden=recover
  binding=bind
  $('#createMode').classList.toggle('on',!bind)
- $('#bindMode').classList.toggle('on',bind&&!recover)
  $('#bookName').disabled=bind
  $('#bookLabel').hidden=bind
- $('#optional').hidden=bind
- $('#gitUrl').required=bind
- $('#submitBook').textContent=bind?'校验并绑定空仓库':'创建笔记本'
+ $('#gitUrl').required=true
+ $('#submitBook').textContent=recover?'检查仓库':'创建 Git 笔记本'
  resetCheck()
  message.textContent=''
 }
@@ -108,15 +106,14 @@ $('#manage').onclick=async()=>{
  try{await saved();await refreshBooks();$('#bookForm').reset();bookMode(false);ui.showModal()}
  catch(e){alert(e.message)}
 }
-$('#recoverMode').onclick=()=>bookMode(true,true)
+$('#recoverMode').onclick=()=>bookMode(true)
 $('#createMode').onclick=()=>bookMode(false)
-$('#bindMode').onclick=()=>bookMode(true)
 $('#bookForm').onsubmit=async e=>{
  e.preventDefault()
  if(working)return
  const name=$('#bookName').value.trim(),url=$('#gitUrl').value.trim()
  if(!binding&&!name){message.textContent='请填写笔记本名称';return}
- if(binding&&!url){message.textContent='请填写 Git 地址';return}
+ if(!url){message.textContent='请填写 Git 地址';return}
  if(!recovering&&url&&!confirm('将「'+(binding?book.name:name)+'」绑定到 '+url+' 并上传本册全部内容（含回收站及附件）。请确认仓库归属和访问权限。'))return
  working=true;ui.inert=true
  let open
@@ -138,7 +135,7 @@ $('#bookForm').onsubmit=async e=>{
  }
  }else{
  message.textContent='正在校验仓库及写入权限…'
- const result=await (await request(binding?'bind':'create',JSON.stringify({name,url}))).json()
+ const result=await (await request('create',JSON.stringify({name,url}))).json()
  open=await jobResult(result)
  }
  }catch(err){resetCheck();message.textContent=err.message}
@@ -149,7 +146,7 @@ ui.oncancel=e=>{if(working)e.preventDefault()}
 setInterval(()=>{if(ui.open&&!working&&!binding&&!$('#bookName').value&&!$('#gitUrl').value)refreshBooks().catch(()=>{})},6000)
 $('#load').onclick=async()=>{
  await $('#manage').onclick()
- if(ui.open){bookMode(true,true);$('#gitUrl').focus()}
+ if(ui.open){bookMode(true);$('#gitUrl').focus()}
 }
 $('#backup').onclick=()=>exportBook(book)
 let printingBook=false
@@ -234,7 +231,7 @@ async function start(){
  note=notes.find(n=>!n.deleted);render()
  if(!bookId){
  const pane=$('#blocks')
- pane.innerHTML='<div class="welcome"><h2>打开笔记本</h2><p>从 Git 导入已有笔记，或新建一本临时笔记本。</p></div>'
+ pane.innerHTML='<div class="welcome"><h2>打开笔记本</h2><p>从 Git 导入已有笔记，或使用空 Git 仓库新建笔记本。</p></div>'
  const box=pane.firstChild
  button(box,'从 Git 导入',()=>$('#load').click()).className='primary'
  button(box,'新建笔记本',()=>$('#manage').click())

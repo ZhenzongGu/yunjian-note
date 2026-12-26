@@ -107,7 +107,7 @@ static void route(Req *r,void *unused){
  int book=bid?atoi(bid):1;
  sqlite3_int64 rev=0;
  sqlite3_stmt *s;
- if(!strcmp(p,"/api/notes")||!strcmp(p,"/api/rev")||!strcmp(p,"/api/push")||!strcmp(p,"/api/bind")){
+ if(!strcmp(p,"/api/notes")||!strcmp(p,"/api/rev")||!strcmp(p,"/api/push")){
  s=stmt("SELECT rev FROM books WHERE id=?");
  sqlite3_bind_int(s,1,book);
  if(sqlite3_step(s)!=SQLITE_ROW){sqlite3_finalize(s);return reply(r,404,"{}");}
@@ -120,9 +120,9 @@ static void route(Req *r,void *unused){
   int len=evbuffer_get_length(buf);
   const char *body=(const char*)evbuffer_pullup(buf,-1);
   if(!strcmp(p,"/api/notes"))return store(r,body,len,rev,book);
-  if(!strcmp(p,"/api/git-check"))return create_book(r,-2,1,body,len);
-  if(!strcmp(p,"/api/git-recover"))return create_book(r,-3,1,body,len);
-  if(!strcmp(p,"/api/create")||!strcmp(p,"/api/bind"))return create_book(r,book,!strcmp(p,"/api/bind"),body,len);
+  if(!strcmp(p,"/api/git-check"))return create_book(r,-2,body,len);
+  if(!strcmp(p,"/api/git-recover"))return create_book(r,-3,body,len);
+  if(!strcmp(p,"/api/create"))return create_book(r,0,body,len);
   if(!strcmp(p,"/api/push")){
    s=stmt("UPDATE books SET due=0,err='' WHERE id=? AND url IS NOT NULL");
    sqlite3_bind_int(s,1,book);if(!finish(s)||!sqlite3_changes(db))return reply(r,400,"{}");
@@ -233,6 +233,7 @@ int main(int argc,char **argv){
  const char *cache=getenv("YJ_CACHE");
  int background=argc==2&&!strcmp(argv[1],"worker");
  if(!cache||*cache!='/'||(argc!=1&&!background))return 1;
+ if(setenv("TMPDIR",cache,1)||setenv("SQLITE_TMPDIR",cache,1))return 1;
  char path[4096];
  if(snprintf(path,sizeof path,"%s/notes.db",cache)>=(int)sizeof path||sqlite3_open(path,&db)!=SQLITE_OK)return 1;
  sqlite3_busy_timeout(db,5000);

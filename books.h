@@ -2,7 +2,7 @@ static const char *refs="SELECT DISTINCT f.hash,f.data FROM json_each(?1) n JOIN
 static void schema(void){
  sql("PRAGMA journal_mode=WAL; BEGIN IMMEDIATE;"
  "CREATE TABLE IF NOT EXISTS files(hash TEXT PRIMARY KEY,data BLOB NOT NULL);"
- "CREATE TABLE IF NOT EXISTS books(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,doc TEXT NOT NULL DEFAULT '[]',rev INTEGER DEFAULT 1,url TEXT UNIQUE,repo TEXT,pushed INTEGER DEFAULT 0,due INTEGER DEFAULT 0,err TEXT DEFAULT '');"
+ "CREATE TABLE IF NOT EXISTS books(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,doc TEXT NOT NULL DEFAULT '[]',rev INTEGER DEFAULT 1,url TEXT NOT NULL UNIQUE,repo TEXT,pushed INTEGER DEFAULT 0,due INTEGER DEFAULT 0,err TEXT DEFAULT '');"
  "CREATE TABLE IF NOT EXISTS history(id INTEGER PRIMARY KEY,book INTEGER,doc TEXT,stamp INTEGER DEFAULT(unixepoch()));"
  "CREATE TABLE IF NOT EXISTS jobs(id INTEGER PRIMARY KEY AUTOINCREMENT,target INTEGER,name TEXT,url TEXT,status TEXT DEFAULT 'pending',result INTEGER);"
  "CREATE TABLE IF NOT EXISTS links(book INTEGER PRIMARY KEY,uuid TEXT UNIQUE,oid TEXT DEFAULT '');"
@@ -27,24 +27,19 @@ static int valid_url(const char *url){
  if(!ssh&&strchr(host,':'))return 0;
  return path[1]&&path[1]!='-'&&path[1]!='/'&&strspn(path+1,"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._/-")==strlen(path+1);
 }
-static void create_book(Req *r,int book,int bind,const char *body,int len){
+static void create_book(Req *r,int book,const char *body,int len){
  if(!body||len>2048||!len)return reply(r,400,"{}");
  sqlite3_stmt *q=stmt("SELECT trim(json_extract(?1,'$.name')),trim(json_extract(?1,'$.url'))");
  sqlite3_bind_text(q,1,body,len,SQLITE_STATIC);
  if(sqlite3_step(q)!=SQLITE_ROW||sqlite3_column_type(q,0)!=SQLITE_TEXT||sqlite3_column_type(q,1)!=SQLITE_TEXT){sqlite3_finalize(q);return reply(r,400,"{}");}
  const char *name=(const char*)sqlite3_column_text(q,0),*url=(const char*)sqlite3_column_text(q,1);
- int git=*url!=0;
- if((!bind&&!*name)||(book==-3&&(strlen(name)!=40||strspn(name,"0123456789abcdef")!=40))||strlen(name)>240||strlen(url)>600||strlen(url)!=(size_t)sqlite3_column_bytes(q,1)||(bind&&!git)||(git&&!valid_url(url))){
+
+ if((book==0&&!*name)||(book==-3&&(strlen(name)!=40||strspn(name,"0123456789abcdef")!=40))||strlen(name)>240||strlen(url)>600||strlen(url)!=(size_t)sqlite3_column_bytes(q,1)||!*url||!valid_url(url)){
  sqlite3_finalize(q);return reply(r,400,"\"请填写有效的名称及 HTTPS 或 git@主机:路径 格式的地址，不含密码\"");}
  sqlite3_stmt *s;
- if(!git){
- s=stmt("INSERT INTO books(name) VALUES(?)");
- sqlite3_bind_text(s,1,name,-1,SQLITE_TRANSIENT);
- }else{
  s=stmt("INSERT INTO jobs(target,name,url) SELECT ?1,?2,?3 WHERE NOT EXISTS(SELECT 1 FROM books WHERE url=?3 OR (id=?1 AND url IS NOT NULL)) AND NOT EXISTS(SELECT 1 FROM jobs WHERE status='pending' AND (url=?3 OR (target=?1 AND ?1>0)))");
- sqlite3_bind_int(s,1,bind?book:0);sqlite3_bind_text(s,2,name,-1,SQLITE_TRANSIENT);sqlite3_bind_text(s,3,url,-1,SQLITE_TRANSIENT);
- }
+ sqlite3_bind_int(s,1,book);sqlite3_bind_text(s,2,name,-1,SQLITE_TRANSIENT);sqlite3_bind_text(s,3,url,-1,SQLITE_TRANSIENT);
  sqlite3_finalize(q);
  if(!finish(s)||!sqlite3_changes(db))return reply(r,422,"\"该仓库或笔记本已绑定，或正在校验\"");
- number(r,git?"job":"id",sqlite3_last_insert_rowid(db));
+ number(r,"job",sqlite3_last_insert_rowid(db));
 }

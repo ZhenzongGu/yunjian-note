@@ -5,15 +5,36 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 ctl(){ systemctl --user "$@"; }
 units=(yunjian.service yunjian-git.service)
 die(){ echo "$*" >&2; exit 1; }
+cache_root(){
+  local root=${YJ_CACHE_DIR:-${RUNTIME_DIRECTORY:-${XDG_RUNTIME_DIR:?}}}
+  [[ "$root" =~ ^/[[:alnum:]_./-]+$ && -d "$root" && -w "$root" && -x "$root" ]] || die "缓存父目录不存在或不可写: $root"
+  realpath -e -- "$root"
+}
+cache_init(){
+  local base dir
+  base=$(cache_root)
+  dir=$(mktemp -d "$base/.yunjian-XXXXXXXXXXXX")
+  printf '%s\n' "${INVOCATION_ID:?}" > "$dir/.owner"
+  ln -sT -- "$dir" "${RUNTIME_DIRECTORY:?}/current"
+}
+cache_clean(){
+  local link="${RUNTIME_DIRECTORY:?}/current" dir
+  [[ -L "$link" ]] || return 0
+  dir=$(readlink -- "$link")
+  [[ "$dir" =~ ^/.*/\.yunjian-[a-zA-Z0-9]{12}$ && ! -L "$dir" && -O "$dir" && -f "$dir/.owner" && ! -L "$dir/.owner" ]] || die '跳过无法识别的缓存'
+  [[ $(cat "$dir/.owner") == "${INVOCATION_ID:?}" ]] || die '缓存归属不符'
+  unlink "$link"
+  rm -rf --one-file-system -- "$dir"
+}
 check(){
   mkdir -p certs
   [[ -s certs/nas.pem && -s certs/nas.key ]] || die '请放入 certs/nas.pem（完整证书链）和 certs/nas.key（对应私钥）'
   chmod 600 certs/nas.key
-  unset YJ_HOST YJ_NAME YJ_HTTPS_PORT YJ_HTTP_PORT
+  unset YJ_CACHE_DIR YJ_HOST YJ_NAME YJ_HTTPS_PORT YJ_HTTP_PORT
   if [[ -f yunjian.env ]]; then
     while IFS= read -r line || [[ -n "$line" ]]; do
       [[ -z "$line" || "$line" == \#* ]] && continue
-      [[ "$line" =~ ^YJ_(HOST|NAME|HTTPS_PORT|HTTP_PORT)=[a-z0-9.-]+$ ]] || die 'yunjian.env 配置项无效'
+      [[ "$line" =~ ^YJ_CACHE_DIR=/[[:alnum:]_./-]+$ || "$line" =~ ^YJ_(HOST|NAME|HTTPS_PORT|HTTP_PORT)=[a-z0-9.-]+$ ]] || die 'yunjian.env 配置项无效'
       export "$line"
     done < yunjian.env
   fi
@@ -28,6 +49,12 @@ check(){
     fi
   fi
   while (( $# )); do
+    if [[ $1 == --cache-dir ]]; then
+      [[ -n ${2:-} ]] || die "请指定缓存目录"
+      export YJ_CACHE_DIR="$2"
+      shift 2
+      continue
+    fi
     [[ ${2:-} =~ ^[0-9]{1,5}$ ]] || die '请指定数字端口'
     case "$1" in
       --https-port) export YJ_HTTPS_PORT="$2" ;;
@@ -36,10 +63,13 @@ check(){
     esac
     shift 2
   done
+  cache_root
   sha256sum -c bin/SHA256SUMS
   bin/yunjian-linux-x86_64 check </dev/null
 }
 case "${1:-help}" in
+  cache-init) cache_init ;;
+  cache-clean) cache_clean ;;
   check) shift; check "$@" ;;
   start|restart)
     [[ "$PWD" == "$HOME/yunjian" ]] || die '请将工具安装在 ~/yunjian'
@@ -50,6 +80,7 @@ case "${1:-help}" in
     check "$@"
     if [[ -n "${1:-}" ]]; then
       {
+        if [[ -n ${YJ_CACHE_DIR:-} ]]; then echo "YJ_CACHE_DIR=$YJ_CACHE_DIR"; fi
         echo "YJ_HOST=${YJ_HOST:-127.0.0.1}"
         if [[ -n ${YJ_NAME:-} ]]; then echo "YJ_NAME=$YJ_NAME"; fi
         echo "YJ_HTTPS_PORT=${YJ_HTTPS_PORT:-10443}"
@@ -76,5 +107,5 @@ case "${1:-help}" in
   status) ctl --no-pager status "${units[@]}" ;;
   log|logs) shift; tail -n 100 "$@" -- yunjian.log ;;
   enable|disable) ctl "$1" yunjian.service ;;
-  *) echo '用法 ./yj.sh {start|restart|check} [NAS_IP [域名]] [--https-port 10443] [--http-port 10880] 或 ./yj.sh {stop|status|logs [-f]|enable|disable}' ;;
+  *) echo '用法 ./yj.sh {start|restart|check} [NAS_IP [域名]] [--https-port 10443] [--http-port 10880] [--cache-dir /path] 或 ./yj.sh {stop|status|logs [-f]|enable|disable}' ;;
 esac

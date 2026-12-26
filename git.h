@@ -181,19 +181,14 @@ static int job(void){
  }
  return 1;
  }
- const char *status=target<0?"invalid":reserve(dir,url);
+ const char *status=target!=0?"invalid":reserve(dir,url);
  sql("BEGIN IMMEDIATE");
  if(!strcmp(status,"ok")){
- s=stmt("INSERT INTO books(name,url,repo) SELECT name,url,?1 FROM jobs WHERE id=?2 AND target=0");
+ s=stmt("INSERT INTO books(name,url,repo,doc) SELECT name,url,?1,json_array(json_object('id',lower(hex(randomblob(16))),'title','','blocks',json_array(json_object('type','text','value','')))) FROM jobs WHERE id=?2 AND target=0");
  sqlite3_bind_text(s,1,dir,-1,SQLITE_STATIC);sqlite3_bind_int(s,2,id);
  if(!finish(s))status="local";
  else if(sqlite3_changes(db)){
  s=stmt("UPDATE jobs SET result=last_insert_rowid() WHERE id=?");sqlite3_bind_int(s,1,id);finish(s);
- }else{
- s=stmt("UPDATE books SET url=?1,repo=?2,due=0 WHERE id=(SELECT target FROM jobs WHERE id=?3) AND url IS NULL");
- sqlite3_bind_text(s,1,url,-1,SQLITE_STATIC);sqlite3_bind_text(s,2,dir,-1,SQLITE_STATIC);sqlite3_bind_int(s,3,id);
- if(!finish(s)||!sqlite3_changes(db))status="local";
- s=stmt("UPDATE jobs SET result=target WHERE id=?");sqlite3_bind_int(s,1,id);finish(s);
  }
  }
  if(!strcmp(status,"ok")){

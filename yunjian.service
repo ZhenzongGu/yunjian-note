@@ -8,9 +8,11 @@ StandardError=inherit
 RuntimeDirectory=yunjian-cache
 RuntimeDirectoryMode=0700
 RuntimeDirectoryPreserve=no
-Environment=YJ_CACHE=%t/yunjian-cache
+Environment=YJ_CACHE=%t/yunjian-cache/current
 EnvironmentFile=-%h/yunjian/yunjian.env
 WorkingDirectory=%h/yunjian
+ExecStartPre=/bin/bash %h/yunjian/yj.sh cache-init
+ExecStopPost=/bin/bash %h/yunjian/yj.sh cache-clean
 ExecStart=%h/yunjian/yunjian
 UMask=0077
 Restart=on-failure

@@ -27,11 +27,11 @@
 <form method="dialog"><button>关闭</button></form>
 <h3>我的笔记本</h3><div id="booksList"></div>
 <div id="gitInfo"></div>
-<div class="tabs"><button id="createMode">新建笔记本</button><button id="bindMode">绑定 Git</button><button id="recoverMode">从 Git 导入</button></div>
+<div class="tabs"><button id="createMode">新建笔记本</button><button id="recoverMode">从 Git 导入</button></div>
 <form id="bookForm">
 <label id="bookLabel">笔记本名称<input id="bookName" required maxlength="70" placeholder="例如：NoC 设计"></label>
-<label>Git 地址 <span id="optional">（可选）</span><input id="gitUrl" maxlength="600" placeholder="https://host/team/repo.git 或 git@host:team/repo.git"></label>
-<p id="recoveryHelp" hidden>请填写可信的云笺仓库原地址。检查 main 分支、笔记和附件后，可导入为独立笔记本并继续同步。空仓库、空笔记本和格式错误的仓库不能导入。</p><p id="normalHelp">留空使用临时缓存。绑定 Git 需要可写的空仓库，不能含 README、分支或标签。确认后会同步本册全部内容，包括附件及回收站。</p>
+<label>Git 地址 <input required id="gitUrl" maxlength="600" placeholder="https://host/team/repo.git 或 git@host:team/repo.git"></label>
+<p id="recoveryHelp" hidden>请填写可信的云笺仓库原地址。检查 main 分支、笔记和附件后，可导入为独立笔记本并继续同步。空仓库、空笔记本和格式错误的仓库不能导入。</p><p id="normalHelp">新建 Git 笔记本 需要可写的空仓库，不能含 README、分支或标签。首次同步会创建一篇空白笔记。</p>
 <div id="repoPreview" hidden></div><button class="primary" id="submitBook">创建笔记本</button>
 </form>
 <div id="bookMessage" role="status"></div></dialog>
