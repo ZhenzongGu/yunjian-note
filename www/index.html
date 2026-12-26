@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>云笺 · 数字设计笔记</title><link rel="icon" href="data:,"><link rel="stylesheet" href="/all.css"></head>
+<body>
+<aside>
+<div class="brand"><svg width="37" height="37" viewBox="0 0 40 40"><rect width="40" height="40" rx="12" fill="#335feb"/><path d="M10 25C2 18 14 7 20 14C27 6 37 17 31 23L18 32" fill="none" stroke="white" stroke-width="3"/><path d="M10 28L29 15 22 29 19 23Z" fill="white"/></svg>云笺</div>
+<div class="shelfHead">笔记本<button id="manage" title="新建或管理笔记本">＋ 新建 / 管理</button></div>
+<div id="shelf" aria-label="笔记本列表"></div>
+<div id="activeBook"></div>
+<button class="primary" id="new">＋　新建笔记</button>
+<input id="q" placeholder="搜索本册标题或正文…" aria-label="搜索">
+<div class="folders"><select id="folder" aria-label="筛选目录"></select><button id="trash">回收站</button></div><div class="label">本册笔记 <span id="count"></span></div>
+<nav></nav>
+<small class="cacheHint">服务重启后清空，仅 Git 已推送内容可恢复。</small><div class="foot"><button id="load">Git 导入</button><button id="backup">整册 PDF</button></div>
+</aside>
+<main>
+<header><button id="menu" title="切换目录">☰</button><span class="crumb"></span><b id="current"></b><button hidden id="gitError" role="alert"></button><small id="state"></small><button id="retry" hidden>重新同步</button><button id="history">历史</button><button id="del">删除</button></header>
+<article>
+<div class="kicker"><i></i> DIGITAL DESIGN　 /　 设计手记</div>
+<div class="meta"><button id="star">☆ 收藏</button><button id="move">移动到</button><button id="print">打印 / PDF</button></div><input id="title" placeholder="未命名笔记" aria-label="笔记标题">
+<div id="bar"><span>插入</span><button data-t="text">T　正文</button><button data-t="wavedrom">╭─╯ 时序图</button><button data-t="draw">✎　画板</button><button data-t="code">&lt;/&gt;　代码</button><select id="more"><option value="">＋ 更多</option><option value="markdown">富文本 · Markdown</option><option value="bus">四态 / 总线</option><option value="wave">同步 FIFO</option><option value="diagram">流程图 / 框图</option><option value="fsm">状态机</option><option value="table">寄存器表</option><option value="math">LaTeX 公式</option><option value="file">图片 / 附件</option></select></div>
+<div id="blocks"></div>
+</article></main>
+<dialog id="versionsDialog"><form method="dialog"><button>关闭</button></form><h3>Git 同步历史</h3><div id="versions"></div></dialog>
+
+<dialog id="booksDialog">
+<form method="dialog"><button>关闭</button></form>
+<h3>我的笔记本</h3><div id="booksList"></div>
+<div id="gitInfo"></div>
+<div class="tabs"><button id="createMode">新建笔记本</button><button id="bindMode">绑定 Git</button><button id="recoverMode">从 Git 导入</button></div>
+<form id="bookForm">
+<label id="bookLabel">笔记本名称<input id="bookName" required maxlength="70" placeholder="例如：NoC 设计"></label>
+<label>Git 地址 <span id="optional">（可选）</span><input id="gitUrl" maxlength="600" placeholder="https://host/team/repo.git 或 git@host:team/repo.git"></label>
+<p id="recoveryHelp" hidden>请填写可信的云笺仓库原地址。检查 main 分支、笔记和附件后，可导入为独立笔记本并继续同步。空仓库、空笔记本和格式错误的仓库不能导入。</p><p id="normalHelp">留空使用临时缓存。绑定 Git 需要可写的空仓库，不能含 README、分支或标签。确认后会同步本册全部内容，包括附件及回收站。</p>
+<div id="repoPreview" hidden></div><button class="primary" id="submitBook">创建笔记本</button>
+</form>
+<div id="bookMessage" role="status"></div></dialog>
+<input hidden type="file" id="upload"><script src="/vendor.js"></script><script src="/editor.js"></script></body></html>

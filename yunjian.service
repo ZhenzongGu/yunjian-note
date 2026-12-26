@@ -1,0 +1,18 @@
+[Unit]
+Description=Yunjian LAN Notebook
+StartLimitIntervalSec=0
+Wants=yunjian-git.service
+[Service]
+RuntimeDirectory=yunjian-cache
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=no
+Environment=YJ_CACHE=%t/yunjian-cache
+EnvironmentFile=-%h/yunjian/yunjian.env
+WorkingDirectory=%h/yunjian
+ExecStart=%h/yunjian/yunjian
+UMask=0077
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=yes
+[Install]
+WantedBy=default.target

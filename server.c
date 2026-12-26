@@ -1,0 +1,209 @@
+#include <event2/event.h>
+#include <event2/http.h>
+#include <event2/buffer.h>
+#include <event2/bufferevent_ssl.h>
+#include <openssl/ssl.h>
+#include <openssl/sha.h>
+#include <sqlite3.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <signal.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <string.h>
+#include <time.h>
+#include <arpa/inet.h>
+static char authority[32],origin_url[48],redirect_url[50];
+#define MB (1024*1024)
+static sqlite3 *db;
+static char generation[33];
+typedef struct evhttp_request Req;
+static void sql(const char *q){
+ if(sqlite3_exec(db,q,NULL,NULL,NULL)!=SQLITE_OK){fprintf(stderr,"%s\n",sqlite3_errmsg(db));exit(1);}
+}
+static sqlite3_stmt *stmt(const char *q){
+ sqlite3_stmt *s;
+ if(sqlite3_prepare_v2(db,q,-1,&s,NULL)!=SQLITE_OK)exit(1);
+ return s;
+}
+static void header(Req *r,const char *n,const char *v){
+ evhttp_add_header(evhttp_request_get_output_headers(r),n,v);
+}
+static void sendbuf(Req *r,int status,const char *type,struct evbuffer *b){
+ header(r,"Content-Type",type);
+ evhttp_send_reply(r,status,NULL,b);
+ if(b)evbuffer_free(b);
+}
+static void reply(Req *r,int status,const char *data){
+ struct evbuffer *b=evbuffer_new();
+ evbuffer_add(b,data,strlen(data));
+ sendbuf(r,status,"application/json",b);
+}
+static void file(Req *r,const char *path,const char *mime){
+ struct stat st;
+ int fd=open(path,O_RDONLY|O_NOFOLLOW);
+ if(fd<0||fstat(fd,&st)||!S_ISREG(st.st_mode)){
+  if(fd>=0)close(fd);
+  return reply(r,404,"{}");
+ }
+ struct evbuffer *b=evbuffer_new();
+ if(evbuffer_add_file(b,fd,0,st.st_size)<0){close(fd);evbuffer_free(b);return reply(r,500,"{}");}
+ sendbuf(r,200,mime,b);
+}
+static void version(Req *r,sqlite3_int64 rev){
+ char id[40];snprintf(id,sizeof id,"%lld",(long long)rev);header(r,"X-Revision",id);
+}
+#include "books.h"
+#include "git.h"
+static void store(Req *r,const char *body,int len,sqlite3_int64 rev,int book){
+ const char *match=evhttp_find_header(evhttp_request_get_input_headers(r),"If-Match");
+ char id[40];snprintf(id,sizeof id,"\"%lld\"",(long long)rev);
+ if(!match||strcmp(id,match))return reply(r,409,"{}");
+ if(len>12*MB)return reply(r,413,"{}");
+ if(!len||memchr(body,0,len))return reply(r,400,"{}");
+ sqlite3_stmt *s=stmt("UPDATE books SET doc=?1,rev=rev+1,due=unixepoch()+300 WHERE id=?2 AND json_valid(?1) AND json_type(?1)='array' AND NOT EXISTS(SELECT 1 FROM json_each(?1) WHERE json_type(value,'$.title') IS NOT 'text' OR json_type(value,'$.blocks') IS NOT 'array')");
+ sqlite3_bind_int(s,2,book);
+ sqlite3_bind_text(s,1,body,len,SQLITE_STATIC);
+ int ok=sqlite3_step(s)==SQLITE_DONE&&sqlite3_changes(db)==1;
+ sqlite3_finalize(s);
+ if(!ok)return reply(r,400,"{}");
+ version(r,rev+1);
+ reply(r,200,"{}");
+}
+static void asset(Req *r,const char *body,int len){
+ if(!len)return reply(r,400,"{}");
+ unsigned char digest[32];char name[65];
+ SHA256((const unsigned char*)body,len,digest);
+ for(int i=0;i<32;i++)sprintf(name+2*i,"%02x",digest[i]);
+ sqlite3_stmt *s=stmt("INSERT OR IGNORE INTO files VALUES(?,?)");
+ sqlite3_bind_text(s,1,name,-1,SQLITE_STATIC);
+ sqlite3_bind_blob(s,2,body,len,SQLITE_STATIC);
+ int ok=sqlite3_step(s)==SQLITE_DONE;sqlite3_finalize(s);
+ if(!ok)return reply(r,500,"{}");
+ char result[80];snprintf(result,sizeof result,"\"%s\"",name);reply(r,200,result);
+}
+static void redirect_https(Req *r,void *unused){
+ (void)unused;
+ if(evhttp_request_get_command(r)!=EVHTTP_REQ_GET||strcmp(evhttp_request_get_uri(r),"/"))
+ return reply(r,403,"{}");
+ header(r,"Location",redirect_url);
+ evhttp_send_reply(r,302,NULL,NULL);
+}
+static void route(Req *r,void *unused){
+ (void)unused;
+ const char *p=evhttp_request_get_uri(r);
+ const char *host=evhttp_find_header(evhttp_request_get_input_headers(r),"Host");
+ header(r,"X-Content-Type-Options","nosniff");
+ header(r,"Cache-Control","no-store");
+ header(r,"Content-Security-Policy","default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'");
+ if(!host||strcmp(host,authority))return reply(r,403,"{}");
+ if(!strncmp(p,"/api/",5)){
+ const char *epoch=evhttp_find_header(evhttp_request_get_input_headers(r),"X-Cache-Generation");
+ header(r,"X-Cache-Generation",generation);
+ if((epoch&&strcmp(epoch,generation))||(!epoch&&evhttp_request_get_command(r)==EVHTTP_REQ_POST))return reply(r,410,"{}");
+ }
+ const char *bid=evhttp_find_header(evhttp_request_get_input_headers(r),"X-Book");
+ int book=bid?atoi(bid):1;
+ sqlite3_int64 rev=0;
+ sqlite3_stmt *s;
+ if(!strcmp(p,"/api/notes")||!strcmp(p,"/api/rev")||!strcmp(p,"/api/push")||!strcmp(p,"/api/bind")){
+ s=stmt("SELECT rev FROM books WHERE id=?");
+ sqlite3_bind_int(s,1,book);
+ if(sqlite3_step(s)!=SQLITE_ROW){sqlite3_finalize(s);return reply(r,404,"{}");}
+ rev=sqlite3_column_int64(s,0);sqlite3_finalize(s);
+ }
+ if(evhttp_request_get_command(r)==EVHTTP_REQ_POST){
+  const char *origin=evhttp_find_header(evhttp_request_get_input_headers(r),"Origin");
+  if(!origin||strcmp(origin,origin_url)||!evhttp_find_header(evhttp_request_get_input_headers(r),"X-Yunjian"))return reply(r,403,"{}");
+  struct evbuffer *buf=evhttp_request_get_input_buffer(r);
+  int len=evbuffer_get_length(buf);
+  const char *body=(const char*)evbuffer_pullup(buf,-1);
+  if(!strcmp(p,"/api/notes"))return store(r,body,len,rev,book);
+  if(!strcmp(p,"/api/git-check"))return create_book(r,-2,1,body,len);
+  if(!strcmp(p,"/api/git-recover"))return create_book(r,-3,1,body,len);
+  if(!strcmp(p,"/api/create")||!strcmp(p,"/api/bind"))return create_book(r,book,!strcmp(p,"/api/bind"),body,len);
+  if(!strcmp(p,"/api/push")){
+   s=stmt("UPDATE books SET due=0,err='' WHERE id=? AND url IS NOT NULL");
+   sqlite3_bind_int(s,1,book);if(!finish(s)||!sqlite3_changes(db))return reply(r,400,"{}");
+   return reply(r,200,"{}");
+  }
+  if(len>20*MB)return reply(r,413,"{}");
+  if(!strcmp(p,"/api/file"))return asset(r,body,len);
+  return reply(r,404,"{}");
+ }
+ if(!strcmp(p,"/api/rev")){version(r,rev);return reply(r,200,"{}");}
+ if(!strcmp(p,"/api/books"))return jsonrow(r,stmt("SELECT json_group_array(json_object('id',id,'name',name,'url',url,'rev',rev,'pushed',pushed,'err',err)) FROM books"));
+ if(!strncmp(p,"/api/job/",9)){
+  s=stmt("SELECT json_object('status',status,'id',result,'preview',CASE WHEN status='preview' THEN json(name) END) FROM jobs WHERE id=?");
+  sqlite3_bind_int(s,1,atoi(p+9));return jsonrow(r,s);
+ }
+ if(!strcmp(p,"/api/history")){
+  s=stmt("SELECT json_group_array(json_object('id',id,'at',stamp)) FROM (SELECT id,stamp FROM history WHERE book=? ORDER BY id DESC LIMIT 100)");
+  sqlite3_bind_int(s,1,book);
+ }else if(!strcmp(p,"/api/notes")||!strncmp(p,"/api/version/",13)){
+  sqlite3_int64 id=p[5]=='n'?rev:atoll(p+13);
+  version(r,id);
+  if(!id)return reply(r,200,"[]");
+  s=stmt(p[5]=='n'?"SELECT doc FROM books WHERE id=?1":"SELECT doc FROM history WHERE book=?1 AND id=?2");sqlite3_bind_int(s,1,book);if(p[5]!='n')sqlite3_bind_int64(s,2,id);
+ }else if(!strncmp(p,"/api/file/",10)){
+  s=stmt("SELECT data FROM files WHERE hash=?");sqlite3_bind_text(s,1,p+10,-1,SQLITE_STATIC);
+  if(sqlite3_step(s)==SQLITE_ROW){
+   struct evbuffer *b=evbuffer_new();
+   evbuffer_add(b,sqlite3_column_blob(s,0),sqlite3_column_bytes(s,0));
+   header(r,"Content-Disposition","attachment");
+   sendbuf(r,200,"application/octet-stream",b);
+  }else reply(r,404,"{}");
+  sqlite3_finalize(s);return;
+ }else{
+  if(!strcmp(p,"/"))return file(r,"www/index.html","text/html; charset=utf-8");
+  if(strlen(p)>150||strstr(p,"..")||p[0]!='/'||strspn(p+1,"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.")!=strlen(p+1))return reply(r,404,"{}");
+  char name[160];snprintf(name,sizeof name,"www%s",p);
+  const char *ext=strrchr(name,'.');
+  if(ext&&!strcmp(ext,".js"))return file(r,name,"text/javascript; charset=utf-8");
+  if(ext&&!strcmp(ext,".css"))return file(r,name,"text/css");
+  if(ext&&!strcmp(ext,".woff2"))return file(r,name,"font/woff2");
+  return reply(r,404,"{}");
+ }
+ if(sqlite3_step(s)==SQLITE_ROW)reply(r,200,(const char*)sqlite3_column_text(s,0));else reply(r,404,"{}");
+ sqlite3_finalize(s);
+}
+static struct bufferevent *tls(struct event_base *base,void *ctx){
+ return bufferevent_openssl_socket_new(base,-1,SSL_new(ctx),BUFFEREVENT_SSL_ACCEPTING,BEV_OPT_CLOSE_ON_FREE);
+}
+int main(int argc,char **argv){
+ umask(0077);signal(SIGPIPE,SIG_IGN);
+ const char *cache=getenv("YJ_CACHE");
+ int background=argc==2&&!strcmp(argv[1],"worker");
+ if(!cache||*cache!='/'||(argc!=1&&!background))return 1;
+ char path[4096];
+ if(snprintf(path,sizeof path,"%s/notes.db",cache)>=(int)sizeof path||sqlite3_open(path,&db)!=SQLITE_OK)return 1;
+ sqlite3_busy_timeout(db,5000);
+ schema();
+ if(background)return chdir(cache)?1:worker();
+ sqlite3_stmt *token=stmt("SELECT lower(hex(randomblob(16)))");
+ if(sqlite3_step(token)!=SQLITE_ROW)return 1;
+ snprintf(generation,sizeof generation,"%s",sqlite3_column_text(token,0));
+ sqlite3_finalize(token);
+ const char *host=getenv("YJ_HOST");
+ if(!host)host="127.0.0.1";
+ struct in_addr address;
+ if(inet_pton(AF_INET,host,&address)!=1||address.s_addr==INADDR_ANY){
+ fprintf(stderr,"YJ_HOST must be a specific IPv4 address\n");return 1;
+ }
+ snprintf(authority,sizeof authority,"%s:10443",host);
+ snprintf(origin_url,sizeof origin_url,"https://%s",authority);
+ snprintf(redirect_url,sizeof redirect_url,"%s/",origin_url);
+ struct event_base *base=event_base_new();
+ SSL_CTX *ctx=SSL_CTX_new(TLS_server_method());
+ if(!ctx||!SSL_CTX_use_certificate_chain_file(ctx,"certs/nas.pem")||!SSL_CTX_use_PrivateKey_file(ctx,"certs/nas.key",SSL_FILETYPE_PEM)||!SSL_CTX_check_private_key(ctx))return 1;
+ for(int i=0;i<2;i++){
+  struct evhttp *h=evhttp_new(base);
+  if(i)evhttp_set_bevcb(h,tls,ctx);
+  evhttp_set_allowed_methods(h,EVHTTP_REQ_GET|EVHTTP_REQ_POST);
+  evhttp_set_max_body_size(h,20*MB);evhttp_set_timeout(h,60);
+  evhttp_set_gencb(h,i?route:redirect_https,NULL);
+  if(evhttp_bind_socket(h,host,i?10443:10880))return 1;
+ }
+ return event_base_dispatch(base);
+}
