@@ -9,18 +9,33 @@ check(){
   mkdir -p certs
   [[ -s certs/nas.pem && -s certs/nas.key ]] || die '请放入 certs/nas.pem（完整证书链）和 certs/nas.key（对应私钥）'
   chmod 600 certs/nas.key
-  unset YJ_HOST YJ_NAME
+  unset YJ_HOST YJ_NAME YJ_HTTPS_PORT YJ_HTTP_PORT
   if [[ -f yunjian.env ]]; then
     while IFS= read -r line || [[ -n "$line" ]]; do
       [[ -z "$line" || "$line" == \#* ]] && continue
-      [[ "$line" =~ ^YJ_(HOST|NAME)=[a-z0-9.-]+$ ]] || die 'yunjian.env 仅支持 YJ_HOST 和 YJ_NAME'
+      [[ "$line" =~ ^YJ_(HOST|NAME|HTTPS_PORT|HTTP_PORT)=[a-z0-9.-]+$ ]] || die 'yunjian.env 配置项无效'
       export "$line"
     done < yunjian.env
   fi
-  if [[ -n "${1:-}" ]]; then
-    [[ "$1" =~ ^[0-9.]+$ && "${2:-}" =~ ^[a-z0-9.-]*$ ]] || die '请指定 IPv4 和可选的小写域名'
-    export YJ_HOST="$1" YJ_NAME="${2:-}"
+  if (( $# )) && [[ $1 != --* ]]; then
+    [[ $1 =~ ^[0-9.]+$ ]] || die '请指定 IPv4'
+    export YJ_HOST="$1" YJ_NAME=""
+    shift
+    if (( $# )) && [[ $1 != --* ]]; then
+      [[ $1 =~ ^[a-z0-9.-]+$ ]] || die '请使用小写域名'
+      export YJ_NAME="$1"
+      shift
+    fi
   fi
+  while (( $# )); do
+    [[ ${2:-} =~ ^[0-9]{1,5}$ ]] || die '请指定数字端口'
+    case "$1" in
+      --https-port) export YJ_HTTPS_PORT="$2" ;;
+      --http-port) export YJ_HTTP_PORT="$2" ;;
+      *) die "未知选项 $1" ;;
+    esac
+    shift 2
+  done
   sha256sum -c bin/SHA256SUMS
   bin/yunjian-linux-x86_64 check </dev/null
 }
@@ -34,7 +49,12 @@ case "${1:-help}" in
     action=$1; shift
     check "$@"
     if [[ -n "${1:-}" ]]; then
-      { echo "YJ_HOST=$YJ_HOST"; if [[ -n "$YJ_NAME" ]]; then echo "YJ_NAME=$YJ_NAME"; fi; } > yunjian.env.new
+      {
+        echo "YJ_HOST=${YJ_HOST:-127.0.0.1}"
+        if [[ -n ${YJ_NAME:-} ]]; then echo "YJ_NAME=$YJ_NAME"; fi
+        echo "YJ_HTTPS_PORT=${YJ_HTTPS_PORT:-10443}"
+        echo "YJ_HTTP_PORT=${YJ_HTTP_PORT:-10880}"
+      } > yunjian.env.new
       mv yunjian.env.new yunjian.env
     fi
     install -m 755 bin/yunjian-linux-x86_64 yunjian.new
@@ -56,5 +76,5 @@ case "${1:-help}" in
   status) ctl --no-pager status "${units[@]}" ;;
   log|logs) shift; tail -n 100 "$@" -- yunjian.log ;;
   enable|disable) ctl "$1" yunjian.service ;;
-  *) echo '用法 ./yj.sh {start|restart|check} [NAS_IP [域名]] 或 ./yj.sh {stop|status|logs [-f]|enable|disable}' ;;
+  *) echo '用法 ./yj.sh {start|restart|check} [NAS_IP [域名]] [--https-port 10443] [--http-port 10880] 或 ./yj.sh {stop|status|logs [-f]|enable|disable}' ;;
 esac

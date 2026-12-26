@@ -14,7 +14,7 @@
 | 操作系统 | 已验证飞牛 FNOS，Debian 12 用户环境，Linux 6.18，systemd 252，Git 2.39。下文使用 systemd 用户服务和可用的用户会话 |
 | 内存与空间 | 小型笔记建议至少 2 GB 内存、1 GB 可用运行时空间，非实测下限。按笔记、附件和完整 Git 历史增加容量。检查 df -h "$XDG_RUNTIME_DIR"，此目录通常位于 tmpfs，受单独配额限制 |
 | 运行依赖 | 静态链接的 C 服务，Git 同步另需 /usr/bin/git、/usr/bin/timeout、OpenSSH 客户端、CA 证书及可用 DNS。预构建网页无需 Node.js |
-| 网络 | 固定 IPv4，TCP 10443 提供 HTTPS；10880 仅将首页跳转到 HTTPS。两个端口均需可绑定。Git 需能访问对应远端 |
+| 网络 | 固定 IPv4，TCP 10443 提供 HTTPS；10880 仅将首页跳转到 HTTPS。端口均可配置，HTTP 跳转可关闭。Git 需能访问对应远端 |
 | 客户端 | 推荐近期 Chrome / Edge，启用 JavaScript、WebAssembly 和浏览器打印。浏览器需信任与所用 IP 匹配的证书 |
 
 ## 安装预编译版
@@ -40,6 +40,14 @@ mkdir -p certs
 ```
 
 浏览器打开 https://notes.example.com:10443/ 。证书包含对应 IP SAN 时也可省略域名，运行 `./yj.sh start 192.168.1.50`。首次启动会安装用户服务并记住配置，以后只需 `./yj.sh start`。不传地址且无配置时仅监听 127.0.0.1。
+
+### 自定义端口
+
+首次启动示例为 `./yj.sh start 192.168.1.50 notes.example.com --https-port 19443 --http-port 18080`，浏览器访问 https://notes.example.com:19443/ 。之后可只改端口，IP 和域名保持不变。
+
+- 预检配置（不保存）用 `./yj.sh check --https-port 19443 --http-port 0`。
+- 确认 Git 已同步后，用 `./yj.sh restart --https-port 19443 --http-port 0` 保存并重启。重启清空缓存。
+- yunjian.env 中 YJ_HTTPS_PORT 默认 10443，YJ_HTTP_PORT 默认 10880。端口为 1–65535，不能重复。HTTP 设 0 可关闭跳转。低端口可能需要额外系统权限。预检不检查端口占用，请确保新端口空闲并调整防火墙。
 
 | 命令 | 作用 |
 | --- | --- |

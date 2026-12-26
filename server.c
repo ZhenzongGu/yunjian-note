@@ -201,6 +201,13 @@ static SSL_CTX *load_tls(const char *name){
 fail:
  ERR_print_errors_fp(stderr);X509_STORE_CTX_free(verify);SSL_CTX_free(ctx);return NULL;
 }
+static int port_value(const char *key,int fallback){
+ const char *v=getenv(key);
+ if(!v)return fallback;
+ if(!*v||strlen(v)>5||strspn(v,"0123456789")!=strlen(v))return -1;
+ int n=atoi(v);
+ return n<=65535?n:-1;
+}
 int main(int argc,char **argv){
  umask(0077);signal(SIGPIPE,SIG_IGN);
 
@@ -213,9 +220,15 @@ int main(int argc,char **argv){
  const char *name=getenv("YJ_NAME");
  if(!name||!*name)name=host;
  if(strlen(name)>253||strspn(name,"abcdefghijklmnopqrstuvwxyz0123456789.-")!=strlen(name))return 1;
+ int https=port_value("YJ_HTTPS_PORT",10443),http=port_value("YJ_HTTP_PORT",10880);
+ if(https<1||http<0||https==http){
+ fprintf(stderr,"Invalid or duplicate ports: HTTPS 1-65535, HTTP 0-65535 (0 disables redirect)\n");return 1;
+ }
+ if(https==443)snprintf(authority,sizeof authority,"%s",name);
+ else snprintf(authority,sizeof authority,"%s:%d",name,https);
  if(argc==2&&!strcmp(argv[1],"check")){
  SSL_CTX *test=load_tls(name);if(!test)return 1;
- SSL_CTX_free(test);printf("HTTPS OK https://%s:10443/\n",name);return 0;
+ SSL_CTX_free(test);printf("HTTPS OK https://%s/ (HTTP redirect port: %d)\n",authority,http);return 0;
  }
  const char *cache=getenv("YJ_CACHE");
  int background=argc==2&&!strcmp(argv[1],"worker");
@@ -229,18 +242,18 @@ int main(int argc,char **argv){
  if(sqlite3_step(token)!=SQLITE_ROW)return 1;
  snprintf(generation,sizeof generation,"%s",sqlite3_column_text(token,0));
  sqlite3_finalize(token);
- snprintf(authority,sizeof authority,"%s:10443",name);
+
  snprintf(origin_url,sizeof origin_url,"https://%s",authority);
  snprintf(redirect_url,sizeof redirect_url,"%s/",origin_url);
  struct event_base *base=event_base_new();
  SSL_CTX *ctx=load_tls(name);if(!ctx)return 1;
- for(int i=0;i<2;i++){
+ for(int i=http?0:1;i<2;i++){
   struct evhttp *h=evhttp_new(base);
   if(i)evhttp_set_bevcb(h,tls,ctx);
   evhttp_set_allowed_methods(h,EVHTTP_REQ_GET|EVHTTP_REQ_POST);
   evhttp_set_max_body_size(h,20*MB);evhttp_set_timeout(h,60);
   evhttp_set_gencb(h,i?route:redirect_https,NULL);
-  if(evhttp_bind_socket(h,host,i?10443:10880))return 1;
+  if(evhttp_bind_socket(h,host,i?https:http)){fprintf(stderr,"Cannot bind %s:%d\n",host,i?https:http);return 1;}
  }
  return event_base_dispatch(base);
 }
