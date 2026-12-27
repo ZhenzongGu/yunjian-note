@@ -269,13 +269,24 @@ function refreshOrder(parent){
  section.querySelector('.blockHandle').disabled=parent.children.length<2
  })
 }
-function renderBlocks(){
+function renderBlocks(incremental=false){
  cancelBlockDrag?.()
- downloads.forEach(url=>URL.revokeObjectURL(url));downloads.clear()
- const parent=$('#blocks');parent.replaceChildren()
+ if(!incremental)downloads.forEach(url=>URL.revokeObjectURL(url));if(!incremental)downloads.clear()
+ const parent=$('#blocks')
+ const keep=new Map()
+ if(incremental&&note){
+ for(const el of [...parent.children]){
+ if(note.blocks.includes(el.model))keep.set(el.model,el)
+ else el.remove()
+ }
+ }else parent.replaceChildren()
  if(!note)return
  note.blocks.forEach((b,i)=>{
- const block=document.createElement('section');block.className=b.type;parent.append(block)
+ const old=keep.get(b)
+ const block=old||document.createElement('section')
+ if(parent.children[i]!==block)parent.insertBefore(block,parent.children[i]||null)
+ if(old)return
+ block.model=b;block.leaseKey=keyOf(note,b);block.className=b.type
  const tools=document.createElement('div');tools.className='tools';block.append(tools)
  if(['text','code'].includes(b.type))block.insertAdjacentHTML('beforeend','<div class="printSource"></div>')
  if(labels[b.type]){const strong=document.createElement('strong');strong.textContent=labels[b.type];tools.append(strong)}
@@ -307,5 +318,5 @@ function renderBlocks(){
  button(tools,'↓',()=>move(index()+1),'下移').className='blockDown'
  button(tools,'×',()=>{if(confirm('删除这个内容块？'))move(-1)},'删除内容块')
  })
- refreshOrder(parent)
+ refreshOrder(parent);paintLocks()
 }

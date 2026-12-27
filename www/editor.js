@@ -1126,13 +1126,24 @@ function refreshOrder(parent){
  section.querySelector('.blockHandle').disabled=parent.children.length<2
  })
 }
-function renderBlocks(){
+function renderBlocks(incremental=false){
  cancelBlockDrag?.()
- downloads.forEach(url=>URL.revokeObjectURL(url));downloads.clear()
- const parent=$('#blocks');parent.replaceChildren()
+ if(!incremental)downloads.forEach(url=>URL.revokeObjectURL(url));if(!incremental)downloads.clear()
+ const parent=$('#blocks')
+ const keep=new Map()
+ if(incremental&&note){
+ for(const el of [...parent.children]){
+ if(note.blocks.includes(el.model))keep.set(el.model,el)
+ else el.remove()
+ }
+ }else parent.replaceChildren()
  if(!note)return
  note.blocks.forEach((b,i)=>{
- const block=document.createElement('section');block.className=b.type;parent.append(block)
+ const old=keep.get(b)
+ const block=old||document.createElement('section')
+ if(parent.children[i]!==block)parent.insertBefore(block,parent.children[i]||null)
+ if(old)return
+ block.model=b;block.leaseKey=keyOf(note,b);block.className=b.type
  const tools=document.createElement('div');tools.className='tools';block.append(tools)
  if(['text','code'].includes(b.type))block.insertAdjacentHTML('beforeend','<div class="printSource"></div>')
  if(labels[b.type]){const strong=document.createElement('strong');strong.textContent=labels[b.type];tools.append(strong)}
@@ -1164,7 +1175,7 @@ function renderBlocks(){
  button(tools,'↓',()=>move(index()+1),'下移').className='blockDown'
  button(tools,'×',()=>{if(confirm('删除这个内容块？'))move(-1)},'删除内容块')
  })
- refreshOrder(parent)
+ refreshOrder(parent);paintLocks()
 }
 
 let notes=[],note,rev=0,base=[],dirty=false,busy=false,timer,folder='',ready=false,editTime=0
@@ -1179,7 +1190,8 @@ function normalize(a,fresh=false){
  if(fresh||typeof n.id!=='string'||!n.id||ids.has(n.id))n.id=uid()
  ids.add(n.id)
  if(typeof n.folder!=='string')n.folder=''
- for(const b of n.blocks){
+ for(const [index,b] of n.blocks.entries()){
+ if(!b.cid)b.cid="old"+index
  if(b.type==='file'){if(!/^[0-9a-f]{64}$/.test(b.hash)||typeof b.name!=='string'||typeof b.mime!=='string')throw Error('文件格式有误')}
  else if(!Object.hasOwn(defaults,b.type))throw Error('未知内容块')
  else if(b.type==='wave'){if(![2,4,8].includes(b.depth)||![b.wr,b.rd].every(Number.isInteger))throw Error('波形有误')}
@@ -1194,7 +1206,7 @@ function state(s,failed=false){
  $('#state').textContent=s;$('#state').classList.toggle('error',failed);$('#retry').hidden=!failed
 }
 async function request(url,body,targetBook=bookId){
- const opts={cache:'no-store',signal:AbortSignal.timeout(60000),headers:{'X-Book':String(targetBook)}}
+ const opts={cache:'no-store',signal:AbortSignal.timeout(60000),headers:{'X-Book':String(targetBook),'X-Editor':editorId}}
  if(cacheGeneration)opts.headers['X-Cache-Generation']=cacheGeneration
  if(body!==undefined)Object.assign(opts,{method:'POST',headers:{...opts.headers,'X-Yunjian':'1','If-Match':'"'+rev+'"'},body})
  const r=await fetch('/api/'+url,opts)
@@ -1206,7 +1218,7 @@ async function request(url,body,targetBook=bookId){
  if(!cacheGeneration&&url==='books')cacheGeneration=r.headers.get('X-Cache-Generation')||''
  if(!r.ok&&r.status!==409){
  const detail=await r.json().catch(()=>null)
- throw Error(typeof detail==='string'?detail:r.status===413?'超出大小限制':'请求失败 '+r.status)
+ throw Error(r.status===423?'组件已锁定，请等待其他页面结束编辑后重试':typeof detail==='string'?detail:r.status===413?'超出大小限制':'请求失败 '+r.status)
  }
  return r
 }
@@ -1217,63 +1229,154 @@ async function remote(){
 }
 function save(){
  if(!ready)return
- dirty=true;editTime=Date.now();state('待保存');list()
+ ids(notes);dirty=true;editTime=Date.now();state('待保存');list()
  clearTimeout(timer);timer=setTimeout(flush,700)
 }
-function merge(other){
- const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b)
- const result=clone(other)
+const editorId=uid(), keyOf=(n,b)=>JSON.stringify([n.id,b.cid])
+const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b)
+let locks={},activeKey='',lastTouch=0,leaseQueue=Promise.resolve(),leaseAt=0
+function ids(a){
+ for(const n of a)for(const b of n.blocks)if(!b.cid)b.cid=uid()
+}
+function changedKeys(){
+ const keys=[]
+ for(const n of notes){
+ const old=base.find(x=>x.id===n.id)
+ if(!old)continue
+ const map=new Map(n.blocks.map(b=>[b.cid,b]))
+ for(const b of old.blocks)if(!same(b,map.get(b.cid)))keys.push(keyOf(n,b))
+ }
+ return keys
+}
+function paintLocks(){
+ for(const el of document.querySelectorAll('#blocks>section')){
+ const blocked=locks[el.leaseKey]===0
+ el.inert=blocked
+ el.classList.toggle('occupied',blocked)
+ el.classList.toggle('editing',locks[el.leaseKey]===1)
+ }
+}
+function lease(take=[],release=[]){
+ const run=async()=>{
+ const r=await request('leases',JSON.stringify({take,release}))
+ locks=await r.json();paintLocks()
+ return revision(r)
+ }
+ leaseQueue=leaseQueue.then(run,run)
+ return leaseQueue
+}
+function touch(e){
+ const el=e.target.closest?.('#blocks>section')
+ const key=el?.leaseKey||''
+ if(key===activeKey&&Date.now()-lastTouch<9000){lastTouch=Date.now();return}
+ const prior=activeKey
+ activeKey=key;lastTouch=Date.now()
+ if(key||prior)lease(key?[key]:[],prior&&!dirty&&!busy&&prior!==key?[prior]:[]).catch(()=>state('锁定失败，请检查连接',true))
+}
+for(const type of ['pointerdown','focusin','keydown','input'])document.addEventListener(type,touch,true)
+window.addEventListener('pagehide',()=>{
+ if(!bookId||dirty||busy)return
+ fetch('/api/leases',{method:'POST',keepalive:true,headers:{'X-Book':String(bookId),'X-Editor':editorId,'X-Cache-Generation':cacheGeneration,'X-Yunjian':'1'},body:JSON.stringify({release:Object.keys(locks).filter(k=>locks[k])})}).catch(()=>{})
+})
+function reconcile(other,id,denied=new Set()){
+ const result=clone(other), current=note?.id
  let conflict=false
  for(const local of notes){
- const orig=base.find(x=>x.id===local.id)
- if(same(local,orig))continue
- const i=result.findIndex(x=>x.id===local.id)
- if(i<0)result.unshift(local)
- else if(same(result[i],orig))result[i]=local
- else if(!same(result[i],local)){
- const copy={...result[i],id:uid(),title:result[i].title+' · 另一设备',deleted:false}
- result[i]=local;result.push(copy);conflict=true
+ const old=base.find(x=>x.id===local.id),remote=result.find(x=>x.id===local.id)
+ if(!old){if(!remote)result.unshift(local);continue}
+ if(!remote)continue
+ const merged=clone(remote)
+ let clash=false
+ for(const k of ['title','star','folder','deleted']){
+ if(same(local[k],old[k]))continue
+ if(!same(remote[k],old[k])&&!same(remote[k],local[k]))clash=true
+ merged[k]=local[k]
  }
+ if((local.deleted!==old.deleted&&!same(remote,old))||(remote.deleted!==old.deleted&&!same(local,old)))clash=true
+ const byId=a=>new Map(a.blocks.map(b=>[b.cid,b]))
+ const original=byId(old),left=byId(local),right=byId(remote)
+ const blocks=new Map(right)
+ for(const [k,b] of original){
+ const l=left.get(k),r=right.get(k)
+ if(same(l,b))continue
+ if((!same(r,b)&&!same(l,r))||denied.has(keyOf(local,b)))clash=true
+ if(l)blocks.set(k,l);else blocks.delete(k)
  }
- return [result,conflict]
+ for(const [k,b] of left)if(!original.has(k))blocks.set(k,b)
+ const order=a=>a.blocks.map(b=>b.cid).filter(k=>original.has(k)&&blocks.has(k))
+ const moved=!same(order(old),order(local))
+ if(moved&&!same(order(old),order(remote))&&!same(order(local),order(remote)))clash=true
+ const keys=new Set(moved?[...left.keys(),...right.keys()]:[...right.keys(),...left.keys()])
+ merged.blocks=[...keys].filter(k=>blocks.has(k)).map(k=>blocks.get(k))
+ if(clash){
+ conflict=true
+ result.push({...clone(local),id:uid(),title:noteTitle(local)+' · 冲突副本',deleted:false})
+ }else Object.assign(remote,merged)
+ }
+ rev=id;base=clone(other)
+ const previous=note
+ notes=result
+ note=notes.find(n=>n.id===current&&!n.deleted)||notes.find(n=>!n.deleted)
+ dirty=!same(notes,base)
+ if(previous&&note?.id===previous.id){
+ const reusable=new Map(previous.blocks.map(b=>[b.cid,b]))
+ note.blocks=note.blocks.map(b=>same(reusable.get(b.cid),b)?reusable.get(b.cid):b)
+ list()
+ if($('#title').value!==noteTitle(note))$('#title').value=noteTitle(note)
+ $('#star').textContent=note.star?'★ 已收藏':'☆ 收藏'
+ $('#move').textContent='目录 / '+(note.folder||'未分类')
+ renderBlocks(true)
+ }else render()
+ if(conflict)alert('同一组件发生并发修改。已保留其他页面的内容，本页修改另存为冲突副本。')
 }
 async function flush(){
  if(!dirty||busy||!ready)return
  busy=true
- const snapshot=JSON.stringify(notes)
- state('保存中…')
  try{
+ const keys=changedKeys(),snapshot=JSON.stringify(notes)
+ const version=await lease(keys)
+ const denied=new Set(keys.filter(k=>locks[k]!==1))
+ if(version!==rev||denied.size){
+ const [id,a]=await remote();reconcile(a,id,denied)
+ }else{
  const r=await request('notes',snapshot)
  if(r.status===409){
- const [id,other]=await remote()
- const [result,conflict]=merge(other)
- rev=id;base=clone(other);notes=result;note=notes.find(x=>x.id===note?.id)||notes[0];render()
- if(conflict)alert('同一篇笔记有并发修改。另一版本已保留为「另一设备」副本。')
+ const [id,a]=await remote();reconcile(a,id)
  }else{
  rev=revision(r);base=JSON.parse(snapshot);dirty=JSON.stringify(notes)!==snapshot
- if(!dirty)state('已存入缓存')
  }
- if(dirty)timer=setTimeout(flush,350)
+ }
+ if(!dirty)state('已存入缓存')
+ else timer=setTimeout(flush,200)
  }catch(e){state('未保存 · '+e.message,true)}
  finally{busy=false}
 }
 window.onbeforeunload=e=>{if(dirty){e.preventDefault();e.returnValue=true}}
 document.addEventListener('visibilitychange',()=>{if(document.hidden)flush()})
+let polling=false
 setInterval(async()=>{
- if(!ready||busy||dirty||cancelBlockDrag||document.hidden||$('dialog[open]')||Date.now()-editTime<3000)return
+ if(!ready||polling||document.hidden)return
+ polling=true
+ try{
  if(!bookId){
- try{if((await (await request('books')).json()).length)location.reload()}catch{}
+ if(!working&&!$('dialog[open]')&&(await (await request('books')).json()).length)location.reload()
  return
  }
+ if(Date.now()-lastTouch>25000||!Array.from(document.querySelectorAll('#blocks>section')).some(el=>el.leaseKey===activeKey))activeKey=''
+ const release=dirty||busy?[]:Object.keys(locks).filter(k=>locks[k]&&k!==activeKey)
+ const renew=activeKey&&locks[activeKey]!==0&&Date.now()-leaseAt>8000
+ if(renew)leaseAt=Date.now()
  const before=rev
- try{
- if(revision(await request('rev'))===before)return
+ const version=await lease(renew?[activeKey]:[],release)
+ if(before===version||busy||before!==rev||cancelBlockDrag||$('dialog[open]'))return
  const [id,a]=await remote()
- if(dirty||busy||cancelBlockDrag||before!==rev||!a.length)return
- rev=id;base=clone(a);notes=a;note=a.find(n=>n.id===note?.id&&!n.deleted)||a.find(n=>!n.deleted)
- render();state('已同步')
+ if(busy||before!==rev||cancelBlockDrag)return
+ reconcile(a,id)
+ if(dirty){clearTimeout(timer);timer=setTimeout(flush,200)}
+ else state('已同步')
  }catch{if(!dirty)state('连接中断',true)}
-},7000)
+ finally{polling=false}
+},1000)
 // Older restored copies may have multiple generated suffixes.
 function noteTitle(n){
  return (n?.title||'').replace(/(?: · 版本 [0-9]+)+$/u,'')

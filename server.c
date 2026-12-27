@@ -56,12 +56,49 @@ static void version(Req *r,sqlite3_int64 rev){
 }
 #include "books.h"
 #include "git.h"
+// Connection-local leases: the HTTP event loop serializes claims and writes.
+static const char *editor(Req *r){
+ const char *v=evhttp_find_header(evhttp_request_get_input_headers(r),"X-Editor");
+ return v&&strlen(v)==32&&strspn(v,"0123456789abcdef")==32?v:"";
+}
+static void expire(void){
+ sql("CREATE TEMP TABLE IF NOT EXISTS leases(book INTEGER,k TEXT,owner TEXT,until INTEGER,PRIMARY KEY(book,k));DELETE FROM leases WHERE until<=unixepoch()");
+}
+static void leases(Req *r,int book,sqlite3_int64 rev,const char *body,int len){
+ const char *who=editor(r);
+ if(!*who||len>65536||!body)return reply(r,400,"{}");
+ expire();
+ sqlite3_stmt *s=stmt("DELETE FROM leases WHERE book=?1 AND owner=?2 AND k IN (SELECT value FROM json_each(?3,'$.release'))");
+ sqlite3_bind_int(s,1,book);sqlite3_bind_text(s,2,who,-1,SQLITE_STATIC);sqlite3_bind_text(s,3,body,len,SQLITE_STATIC);
+ if(!finish(s))return reply(r,400,"{}");
+ s=stmt("INSERT INTO leases SELECT ?1,value,?2,unixepoch()+30 FROM json_each(?3,'$.take') WHERE type='text' AND length(value)<=512 LIMIT 512 ON CONFLICT(book,k) DO UPDATE SET until=excluded.until WHERE owner=excluded.owner");
+ sqlite3_bind_int(s,1,book);sqlite3_bind_text(s,2,who,-1,SQLITE_STATIC);sqlite3_bind_text(s,3,body,len,SQLITE_STATIC);
+ if(!finish(s))return reply(r,400,"{}");
+ version(r,rev);
+ s=stmt("SELECT json_group_object(k,owner=?2) FROM leases WHERE book=?1");
+ sqlite3_bind_int(s,1,book);sqlite3_bind_text(s,2,who,-1,SQLITE_STATIC);jsonrow(r,s);
+}
+static int writable(Req *r,int book,const char *body,int len){
+ expire();
+ // Compare existing components by ID, independent of their order. Legacy IDs
+ // are derived from the original position until the first successful save.
+ sqlite3_stmt *s=stmt(
+ "WITH old AS (SELECT json_extract(n.value,'$.id') nid,coalesce(json_extract(b.value,'$.cid'),'old'||b.key) cid,json_remove(b.value,'$.cid') data FROM books t,json_each(t.doc) n,json_each(n.value,'$.blocks') b WHERE t.id=?1),"
+ " fresh AS MATERIALIZED (SELECT json_extract(n.value,'$.id') nid,json_extract(b.value,'$.cid') cid,json_remove(b.value,'$.cid') data FROM json_each(?2) n,json_each(n.value,'$.blocks') b)"
+ " SELECT 1 FROM old o LEFT JOIN fresh f USING(nid,cid) WHERE o.data IS NOT f.data AND NOT EXISTS(SELECT 1 FROM leases WHERE book=?1 AND k=json_array(o.nid,o.cid) AND owner=?3)"
+ " UNION ALL SELECT 1 FROM fresh GROUP BY nid,cid HAVING count(*)>1 OR cid IS NULL"
+ " UNION ALL SELECT 1 FROM json_each(?2) GROUP BY json_extract(value,'$.id') HAVING count(*)>1 OR json_type(value,'$.id') IS NOT 'text'"
+ " UNION ALL SELECT 1 FROM json_each(?2) n JOIN leases l ON l.book=?1 AND l.owner!=?3 AND json_extract(l.k,'$[0]')=json_extract(n.value,'$.id') WHERE json_extract(n.value,'$.deleted')=1 LIMIT 1");
+ sqlite3_bind_int(s,1,book);sqlite3_bind_text(s,2,body,len,SQLITE_STATIC);sqlite3_bind_text(s,3,editor(r),-1,SQLITE_STATIC);
+ int ok=sqlite3_step(s)==SQLITE_DONE;sqlite3_finalize(s);return ok;
+}
 static void store(Req *r,const char *body,int len,sqlite3_int64 rev,int book){
  const char *match=evhttp_find_header(evhttp_request_get_input_headers(r),"If-Match");
  char id[40];snprintf(id,sizeof id,"\"%lld\"",(long long)rev);
  if(!match||strcmp(id,match))return reply(r,409,"{}");
  if(len>12*MB)return reply(r,413,"{}");
  if(!len||memchr(body,0,len))return reply(r,400,"{}");
+ if(!writable(r,book,body,len))return reply(r,423,"{}");
  sqlite3_stmt *s=stmt("UPDATE books SET doc=?1,rev=rev+1,due=unixepoch()+300 WHERE id=?2 AND json_valid(?1) AND json_type(?1)='array' AND NOT EXISTS(SELECT 1 FROM json_each(?1) WHERE json_type(value,'$.title') IS NOT 'text' OR json_type(value,'$.blocks') IS NOT 'array')");
  sqlite3_bind_int(s,2,book);
  sqlite3_bind_text(s,1,body,len,SQLITE_STATIC);
@@ -107,7 +144,7 @@ static void route(Req *r,void *unused){
  int book=bid?atoi(bid):1;
  sqlite3_int64 rev=0;
  sqlite3_stmt *s;
- if(!strcmp(p,"/api/notes")||!strcmp(p,"/api/rev")||!strcmp(p,"/api/push")){
+ if(!strcmp(p,"/api/notes")||!strcmp(p,"/api/leases")||!strcmp(p,"/api/rev")||!strcmp(p,"/api/push")){
  s=stmt("SELECT rev FROM books WHERE id=?");
  sqlite3_bind_int(s,1,book);
  if(sqlite3_step(s)!=SQLITE_ROW){sqlite3_finalize(s);return reply(r,404,"{}");}
@@ -119,6 +156,7 @@ static void route(Req *r,void *unused){
   struct evbuffer *buf=evhttp_request_get_input_buffer(r);
   int len=evbuffer_get_length(buf);
   const char *body=(const char*)evbuffer_pullup(buf,-1);
+  if(!strcmp(p,"/api/leases"))return leases(r,book,rev,body,len);
   if(!strcmp(p,"/api/notes"))return store(r,body,len,rev,book);
   if(!strcmp(p,"/api/git-check"))return create_book(r,-2,body,len);
   if(!strcmp(p,"/api/git-recover"))return create_book(r,-3,body,len);

@@ -532,3 +532,8 @@ aside{overflow-y:auto}
 }
 
 .cacheHint{white-space:normal;margin:0;font-size:12px;color:#77562c}.welcome{margin:12vh auto;padding:26px;max-width:560px;border:1px solid var(--edge);border-radius:16px}.welcome p{color:#536581}.welcome button{margin-right:12px}
+
+#blocks>section.editing{outline:2px solid #83b7ff}
+#blocks>section.occupied{outline:1px solid #dba866;position:relative}
+#blocks>section.occupied:before{content:"其他页面编辑中 · 只读";display:block;background:#fff2d8;color:#81531c;font-size:12px;padding:5px 10px}
+@media print{#blocks>section.occupied:before{display:none}#blocks>section{outline:none!important}}
