@@ -229,6 +229,7 @@ static void store(Req *r,const char *body,int len,sqlite3_int64 rev,int book){
  if(!match||strcmp(id,match))return reply(r,409,"{}");
  if(len>12*MB)return reply(r,413,"{}");
  if(!len||memchr(body,0,len))return reply(r,400,"{}");
+ if(!compatible_blocks(body,len,0)||!valid_ids(body,len)||!unique_keys(body,len))return reply(r,422,"\"组件或格式版本不兼容，请刷新或升级云笺\"");
  if(!writable(r,book,body,len))return reply(r,423,"{}");
  sqlite3_stmt *s=stmt("UPDATE books SET doc=?1,rev=rev+1 WHERE id=?2 AND json_valid(?1) AND json_type(?1)='array' AND NOT EXISTS(SELECT 1 FROM json_each(?1) WHERE json_type(value,'$.title') IS NOT 'text' OR json_type(value,'$.blocks') IS NOT 'array')");
  sqlite3_bind_int(s,2,book);
@@ -294,9 +295,13 @@ static void route(Req *r,void *unused){
   if(!strcmp(p,"/api/git-check"))return create_book(r,-2,body,len);
   if(!strcmp(p,"/api/git-recover"))return create_book(r,-3,body,len);
   if(!strcmp(p,"/api/create"))return create_book(r,0,body,len);
-  if(!strcmp(p,"/api/push")){
+  if(!strcmp(p,"/api/push")||!strcmp(p,"/api/upgrade")){
+   int confirm=!strcmp(p,"/api/upgrade");
+   s=stmt("SELECT legacy FROM books WHERE id=?");sqlite3_bind_int(s,1,book);
+   int legacy=sqlite3_step(s)==SQLITE_ROW&&sqlite3_column_int(s,0);sqlite3_finalize(s);
+   if(legacy&&!confirm)return reply(r,412,"\"请确认格式升级后再提交\"");
    if(len>600||(len&&memchr(body,0,len)))return reply(r,400,"{}");
-   s=stmt("INSERT INTO pending SELECT id,rev,doc,coalesce(nullif(trim(?2),''),'手动提交'),0 FROM books WHERE id=?1 AND pushed<rev AND url IS NOT NULL ON CONFLICT(book) DO UPDATE SET retry=0");
+   s=stmt("INSERT INTO pending SELECT id,rev,doc,coalesce(nullif(trim(?2),''),'手动提交'),0 FROM books WHERE id=?1 AND (pushed<rev OR legacy=1) AND url IS NOT NULL ON CONFLICT(book) DO UPDATE SET retry=0");
    sqlite3_bind_int(s,1,book);sqlite3_bind_text(s,2,body?body:"",len,SQLITE_STATIC);
    if(!finish(s))return reply(r,500,"{}");
    return number(r,"queued",sqlite3_changes(db));
@@ -306,7 +311,7 @@ static void route(Req *r,void *unused){
   return reply(r,404,"{}");
  }
  if(!strcmp(p,"/api/rev")){version(r,rev);return reply(r,200,"{}");}
- if(!strcmp(p,"/api/books"))return jsonrow(r,stmt("SELECT json_group_array(json_object('id',id,'name',name,'url',url,'rev',rev,'pushed',pushed,'err',err,'daily',(SELECT at FROM schedule),'queued',EXISTS(SELECT 1 FROM pending WHERE book=books.id))) FROM books"));
+ if(!strcmp(p,"/api/books"))return jsonrow(r,stmt("SELECT json_group_array(json_object('id',id,'name',name,'legacy',legacy,'url',url,'rev',rev,'pushed',pushed,'err',err,'daily',(SELECT at FROM schedule),'queued',EXISTS(SELECT 1 FROM pending WHERE book=books.id))) FROM books"));
  if(!strncmp(p,"/api/job/",9)){
   s=stmt("SELECT json_object('status',status,'id',result,'preview',CASE WHEN status='preview' THEN json(name) END) FROM jobs WHERE id=?");
   sqlite3_bind_int(s,1,atoi(p+9));return jsonrow(r,s);
@@ -383,6 +388,7 @@ static int port_value(const char *key,int fallback){
 }
 int main(int argc,char **argv){
  if(!daily_time()){fprintf(stderr,"Invalid Git schedule\n");return 1;}
+ if(argc==2&&!strcmp(argv[1],"--version")){puts(YJ_VERSION);return 0;}
  umask(0077);signal(SIGPIPE,SIG_IGN);
 
  const char *host=getenv("YJ_HOST");

@@ -39,3 +39,12 @@
 !/licenses/*.txt
 
 !/yj.sh
+
+!/format.h
+!/AGENTS.md
+!/COMPATIBILITY.md
+!/check-release.sh
+!/tests/
+/tests/*
+!/tests/compat.py
+!/tests/v0.json

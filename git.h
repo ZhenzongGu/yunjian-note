@@ -64,6 +64,7 @@ static char *object_data(const char *dir,const char *path,int limit,int *size){
  }
  fclose(f);return p;
 }
+#include "format.h"
 static int recover_assets(const char *dir,const char *doc){
  sql("CREATE TEMP TABLE IF NOT EXISTS recovered(hash TEXT PRIMARY KEY,data BLOB); DELETE FROM recovered;");
  sqlite3_stmt *q=stmt("SELECT DISTINCT json_extract(b.value,'$.hash') FROM json_each(?1) n JOIN json_each(n.value,'$.blocks') b WHERE json_extract(b.value,'$.type')='file'");
@@ -88,6 +89,7 @@ static int recover_assets(const char *dir,const char *doc){
 static const char *recover_git(char *dir,const char *url,int jobid,int preview,const char *expected){
  if(!mkdtemp(dir))return "local";
  const char *status="local";
+ int legacy=0;char *manifest=NULL;
  char oid[41],uuid[33],*meta=NULL,*doc=NULL,*name=NULL;
  int n=0,count=0;
  if(git(dir,"init","-b","main"))goto done;
@@ -112,6 +114,8 @@ static const char *recover_git(char *dir,const char *url,int jobid,int preview,c
  n=strlen(name);if(n>4&&!strcmp(name+n-4,".git"))name[n-=4]=0;
  }
  if(!n||n>512||memchr(name,0,n))goto done;
+ const char *problem=read_manifest(dir,&manifest,&legacy);
+ if(problem){status=problem;goto done;}
  doc=object_data(dir,"notes.json",12*MB,&n);
  if(!doc||memchr(doc,0,n))goto done;
  s=stmt("SELECT json_array_length(?1) WHERE json_type(?1)='array' AND NOT EXISTS(SELECT 1 FROM json_each(?1) WHERE json_type(value,'$.title') IS NOT 'text' OR json_type(value,'$.blocks') IS NOT 'array')");
@@ -136,17 +140,21 @@ static const char *recover_git(char *dir,const char *url,int jobid,int preview,c
  "ELSE coalesce(json_extract(b.value,'$.type'),'') NOT IN ('text','code','markdown','wavedrom','diagram','fsm','math') OR json_type(b.value,'$.value') IS NOT 'text' END LIMIT 1");
  sqlite3_bind_text(s,1,doc,n,SQLITE_STATIC);
  valid=sqlite3_step(s)==SQLITE_DONE;sqlite3_finalize(s);if(!valid)goto done;
+ if(!unique_keys(doc,n))goto done;
+ if(!compatible_blocks(doc,n,legacy)){status="unsupported";goto done;}
+ if(legacy&&!migrate_v0(&doc,&n))goto done;
+ if(!valid_ids(doc,n))goto done;
  if(!recover_assets(dir,doc)){status="asset";goto done;}
  sql("BEGIN IMMEDIATE");
  if(preview){
- s=stmt("UPDATE jobs SET name=json_object('name',?1,'commit',?2,'count',?3),status='preview' WHERE id=?4");
+ s=stmt("UPDATE jobs SET name=json_object('name',?1,'commit',?2,'count',?3,'legacy',?5),status='preview' WHERE id=?4");
  sqlite3_bind_text(s,1,name,-1,SQLITE_STATIC);sqlite3_bind_text(s,2,oid,-1,SQLITE_STATIC);
- sqlite3_bind_int(s,3,count);sqlite3_bind_int(s,4,jobid);
+ sqlite3_bind_int(s,3,count);sqlite3_bind_int(s,4,jobid);sqlite3_bind_int(s,5,legacy);
  status=finish(s)?"preview":"local";
  }else{
- s=stmt("INSERT INTO books(name,url,repo,doc,pushed) VALUES(?,?,?,?,1)");
+ s=stmt("INSERT INTO books(name,url,repo,doc,pushed,legacy,manifest) VALUES(?,?,?,?,1,?,?)");
  sqlite3_bind_text(s,1,name,-1,SQLITE_STATIC);sqlite3_bind_text(s,2,url,-1,SQLITE_STATIC);
- sqlite3_bind_text(s,3,dir,-1,SQLITE_STATIC);sqlite3_bind_text(s,4,doc,n,SQLITE_STATIC);
+ sqlite3_bind_text(s,3,dir,-1,SQLITE_STATIC);sqlite3_bind_text(s,4,doc,n,SQLITE_STATIC);sqlite3_bind_int(s,5,legacy);sqlite3_bind_text(s,6,manifest,-1,SQLITE_STATIC);
  int ok=finish(s);
  sqlite3_int64 id=sqlite3_last_insert_rowid(db);
  s=stmt("INSERT INTO links VALUES(?,?,?)");
@@ -160,7 +168,7 @@ static const char *recover_git(char *dir,const char *url,int jobid,int preview,c
  }
  sql(!strcmp(status,"ok")||!strcmp(status,"preview")?"COMMIT":"ROLLBACK");
 done:
- sql("DROP TABLE IF EXISTS temp.recovered");free(meta);free(doc);free(name);
+ sql("DROP TABLE IF EXISTS temp.recovered");free(manifest);free(meta);free(doc);free(name);
  if(strcmp(status,"ok"))nftw(dir,discard_entry,16,FTW_DEPTH|FTW_PHYS);
  return status;
 }
@@ -184,8 +192,8 @@ static int job(void){
  const char *status=target!=0?"invalid":reserve(dir,url);
  sql("BEGIN IMMEDIATE");
  if(!strcmp(status,"ok")){
- s=stmt("INSERT INTO books(name,url,repo,doc) SELECT name,url,?1,json_array(json_object('id',lower(hex(randomblob(16))),'title','','blocks',json_array(json_object('type','text','value','')))) FROM jobs WHERE id=?2 AND target=0");
- sqlite3_bind_text(s,1,dir,-1,SQLITE_STATIC);sqlite3_bind_int(s,2,id);
+ s=stmt("INSERT INTO books(name,url,repo,manifest,doc) SELECT name,url,?1,?3,json_array(json_object('id',lower(hex(randomblob(16))),'title','','blocks',json_array(json_object('type','text','value','','version',1,'cid',lower(hex(randomblob(16))))))) FROM jobs WHERE id=?2 AND target=0");
+ sqlite3_bind_text(s,1,dir,-1,SQLITE_STATIC);sqlite3_bind_int(s,2,id);sqlite3_bind_text(s,3,NEW_MANIFEST,-1,SQLITE_STATIC);
  if(!finish(s))status="local";
  else if(sqlite3_changes(db)){
  s=stmt("UPDATE jobs SET result=last_insert_rowid() WHERE id=?");sqlite3_bind_int(s,1,id);finish(s);
@@ -224,20 +232,21 @@ static void enqueue_daily(const char *at){
  sqlite3_stmt *s=stmt("UPDATE schedule SET day=?1 WHERE day<?1");
  sqlite3_bind_text(s,1,date,-1,SQLITE_STATIC);
  if(!finish(s))exit(1);
- if(sqlite3_changes(db))sql("INSERT OR IGNORE INTO pending SELECT id,rev,doc,'每日自动提交',0 FROM books WHERE pushed<rev AND url IS NOT NULL");
+ if(sqlite3_changes(db))sql("INSERT OR IGNORE INTO pending SELECT id,rev,doc,'每日自动提交',0 FROM books WHERE legacy=0 AND pushed<rev AND url IS NOT NULL");
  sql("COMMIT");strcpy(seen,date);
 }
 static int sync_git(void){
- sqlite3_stmt *s=stmt("SELECT id,p.rev,url,repo,p.doc,uuid,name,p.msg FROM pending p JOIN books ON p.book=id JOIN links l ON l.book=id WHERE p.retry<=unixepoch() ORDER BY p.retry LIMIT 1");
+ sqlite3_stmt *s=stmt("SELECT id,p.rev,url,repo,p.doc,uuid,name,p.msg,manifest FROM pending p JOIN books ON p.book=id JOIN links l ON l.book=id WHERE p.retry<=unixepoch() ORDER BY p.retry LIMIT 1");
  if(sqlite3_step(s)!=SQLITE_ROW){sqlite3_finalize(s);return 0;}
  int id=sqlite3_column_int(s,0),rev=sqlite3_column_int(s,1);
  char *url=strdup((const char*)sqlite3_column_text(s,2)),*dir=strdup((const char*)sqlite3_column_text(s,3)),*doc=strdup((const char*)sqlite3_column_text(s,4));
+ char *manifest=strdup((const char*)sqlite3_column_text(s,8));
  char *message=strdup((const char*)sqlite3_column_text(s,7));
  char *name=strdup((const char*)sqlite3_column_text(s,6));
  char uuid[33],oid[41];snprintf(uuid,sizeof uuid,"%s",sqlite3_column_text(s,5));
  sqlite3_finalize(s);
- if(!doc||!dir||!url||!name||!message)exit(1);
- int ok=write_data(dir,"notebook.name",name,strlen(name))&&marker(dir,uuid,url)&&write_data(dir,"notes.json",doc,strlen(doc));
+ if(!doc||!dir||!url||!name||!message||!manifest)exit(1);
+ int ok=write_data(dir,"manifest.json",manifest,strlen(manifest))&&write_data(dir,"notebook.name",name,strlen(name))&&marker(dir,uuid,url)&&write_data(dir,"notes.json",doc,strlen(doc));
  s=stmt(refs);sqlite3_bind_text(s,1,doc,-1,SQLITE_STATIC);
  char folder[160];snprintf(folder,sizeof folder,"%s/assets",dir);
  if(mkdir(folder,0700)&&errno!=EEXIST)ok=0;
@@ -248,7 +257,7 @@ static int sync_git(void){
  }
  ok=ok&&rc==SQLITE_DONE;sqlite3_finalize(s);
  const char *failure="commit";
- if(ok)ok=!git(dir,"add","--ignore-removal","--","notebook.name",".yunjian","notes.json","assets")&&(!git(dir,"diff","--cached","--quiet")||!git(dir,"commit","-m",message))&&head_id(dir,oid);
+ if(ok)ok=!git(dir,"add","--ignore-removal","--","manifest.json","notebook.name",".yunjian","notes.json","assets")&&(!git(dir,"diff","--cached","--quiet")||!git(dir,"commit","-m",message))&&head_id(dir,oid);
  if(ok){failure="push";ok=!git(dir,"push",url,"HEAD:refs/heads/main");}
  sql("BEGIN IMMEDIATE");
  if(ok){
@@ -262,10 +271,10 @@ static int sync_git(void){
  }
  s=stmt(ok?"DELETE FROM pending WHERE book=?":"UPDATE pending SET retry=unixepoch()+300 WHERE book=?");
  sqlite3_bind_int(s,1,id);if(!finish(s))exit(1);
- s=stmt(ok?"UPDATE books SET pushed=?2,err='' WHERE id=?1":"UPDATE books SET err=?2 WHERE id=?1");
+ s=stmt(ok?"UPDATE books SET pushed=?2,legacy=0,err='' WHERE id=?1":"UPDATE books SET err=?2 WHERE id=?1");
  sqlite3_bind_int(s,1,id);if(ok)sqlite3_bind_int(s,2,rev);else sqlite3_bind_text(s,2,failure,-1,SQLITE_STATIC);if(!finish(s))exit(1);
  sql("COMMIT");
- free(message);free(name);free(doc);free(dir);free(url);return 1;
+ free(manifest);free(message);free(name);free(doc);free(dir);free(url);return 1;
 }
 static int worker(void){
  mkdir("repos",0700);

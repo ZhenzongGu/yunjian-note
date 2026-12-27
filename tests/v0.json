@@ -1,0 +1,59 @@
+[
+  {
+    "title": "FIFO",
+    "extension": {
+      "keep": true
+    },
+    "blocks": [
+      {
+        "type": "draw",
+        "paths": [
+          [
+            "矩形",
+            "#315ee5",
+            [
+              [
+                40,
+                60
+              ],
+              [
+                120,
+                90
+              ]
+            ],
+            {
+              "fill": "#fff"
+            }
+          ]
+        ]
+      },
+      {
+        "type": "code",
+        "value": "assign valid = 1;",
+        "lang": "Verilog"
+      },
+      {
+        "type": "wavedrom",
+        "value": "{signal:[]}"
+      },
+      {
+        "type": "table",
+        "rows": [
+          [
+            "clk",
+            "1"
+          ]
+        ]
+      },
+      {
+        "type": "text",
+        "value": "中文"
+      }
+    ]
+  },
+  {
+    "title": "deleted",
+    "deleted": true,
+    "blocks": []
+  }
+]

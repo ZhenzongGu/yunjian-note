@@ -11,6 +11,8 @@ function normalize(a,fresh=false){
  ids.add(n.id)
  if(typeof n.folder!=='string')n.folder=''
  for(const [index,b] of n.blocks.entries()){
+ if(b.version!==undefined&&b.version!==1)throw Error("组件版本不兼容，请升级云笺")
+ b.version??=1
  if(!b.cid)b.cid="old"+index
  if(b.type==='file'){if(!/^[0-9a-f]{64}$/.test(b.hash)||typeof b.name!=='string'||typeof b.mime!=='string')throw Error('文件格式有误')}
  else if(!Object.hasOwn(defaults,b.type))throw Error('未知内容块')
@@ -56,7 +58,7 @@ const editorId=uid(), keyOf=(n,b)=>JSON.stringify([n.id,b.cid])
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b)
 let locks={},activeKey='',lastTouch=0,leaseQueue=Promise.resolve(),leaseAt=0
 function ids(a){
- for(const n of a)for(const b of n.blocks)if(!b.cid)b.cid=uid()
+ for(const n of a)for(const b of n.blocks){if(!b.cid)b.cid=uid();b.version??=1}
 }
 function changedKeys(){
  const keys=[]

@@ -20,7 +20,7 @@ setInterval(async()=>{
 },6000)
 async function jobResult(result){
  if(!result.job)return result.id
- const errors={invalid:'导入失败，笔记本为空、格式无效或地址不匹配。',advanced:'检查后远程提交发生变化，请重新检查。',duplicate:'此笔记本已关联或正在恢复。',asset:'附件缺失、过大或校验失败，已取消恢复。',commit:'Git 初始化提交失败，请检查 NAS Git 环境。',nonempty:'仓库非空，不能绑定。请使用没有分支和标签的空仓库。',unreachable:'仓库为空、缺少 main 分支或无法访问，请检查地址和权限。',denied:'写入失败，请确认空仓库和写权限。',changed:'仓库状态变化，已取消绑定。',local:'NAS Git 初始化失败。'}
+ const errors={unsupported:'此笔记本需要更新的云笺或包含不支持的组件，已停止导入。',invalid:'导入失败，笔记本为空、格式无效或地址不匹配。',advanced:'检查后远程提交发生变化，请重新检查。',duplicate:'此笔记本已关联或正在恢复。',asset:'附件缺失、过大或校验失败，已取消恢复。',commit:'Git 初始化提交失败，请检查 NAS Git 环境。',nonempty:'仓库非空，不能绑定。请使用没有分支和标签的空仓库。',unreachable:'仓库为空、缺少 main 分支或无法访问，请检查地址和权限。',denied:'写入失败，请确认空仓库和写权限。',changed:'仓库状态变化，已取消绑定。',local:'NAS Git 初始化失败。'}
  for(let i=0;i<180;i++){
  await delay(1000)
  const j=await (await request('job/'+result.job)).json()
@@ -45,13 +45,14 @@ async function submitGit(){
  try{
  await saved()
  const current=(await (await request('books')).json()).find(x=>x.id===bookId)
- if(current.pushed===current.rev)return tell('没有待提交的修改')
+ if(!current.legacy&&current.pushed===current.rev)return tell('没有待提交的修改')
  if(current.queued&&!current.err)return tell('本册正在提交，请稍候')
+ if(current.legacy&&!confirm('提交后会将此笔记本升级到新版格式，旧工具可能无法读取。原内容保留在 Git 历史中。确认升级并推送？'))return
  const msg=current.queued?'':prompt('提交「'+current.name+'」全册已保存的修改并推送到 Git。提交说明可留空。','')
  if(msg===null)return
  if(new TextEncoder().encode(msg).length>600)throw Error('说明超过 600 字节')
  await saved()
- const result=await (await request('push',msg.trim())).json()
+ const result=await (await request(current.legacy?'upgrade':'push',msg.trim())).json()
  tell(result.queued?'已加入推送队列':'没有待提交的修改')
  await refreshBooks()
  }catch(e){tell(e.message)}
@@ -81,7 +82,7 @@ async function refreshBooks(){
  const pick=button(row,(active?'▾  ':'▸  ')+x.name,()=>active?$('#manage').click():switchBook(x.id),x.name+' · '+'Git'+' #'+x.id)
  pick.setAttribute('aria-current',String(active))
  button(row,'PDF',()=>exportBook(x),'导出「'+x.name+'」 #'+x.id+' · 导出 PDF')
- const status=x.url?x.err?gitError(x):x.queued?'提交中':x.pushed===x.rev?'已同步':'待提交':'普通'
+ const status=x.url?x.err?gitError(x):x.queued?'提交中':x.legacy?'待确认升级':x.pushed===x.rev?'已同步':'待提交':'普通'
  const btn=button(panel,x.name+'　·　'+status,()=>switchBook(x.id))
  btn.classList.toggle('on',x.id===bookId)
  }
@@ -90,8 +91,8 @@ async function refreshBooks(){
  showError(book)
  info.replaceChildren()
  if(book.url){
- info.textContent=(book.err?gitError(book)+'，请检查 NAS Git 环境及仓库权限。':'')+book.url+(book.daily?'　每天 '+book.daily+' 自动提交（NAS 时间）':'　自动提交已关闭')
- if(book.pushed!==book.rev)button(info,book.err?'重试上次提交':book.queued?'提交中…':'提交并推送',submitGit)
+ info.textContent=(book.err?gitError(book)+'，请检查 NAS Git 环境及仓库权限。':'')+book.url+(book.legacy?'　旧格式仅在缓存中转换，确认升级前不会自动推送。':book.daily?'　每天 '+book.daily+' 自动提交（NAS 时间）':'　自动提交已关闭')
+ if(book.legacy||book.pushed!==book.rev)button(info,book.legacy?'确认升级并提交':book.err?'重试上次提交':book.queued?'提交中…':'提交并推送',submitGit)
   }else info.textContent='请新建笔记本或从 Git 导入'
 }
 async function switchBook(id){
@@ -152,7 +153,7 @@ $('#bookForm').onsubmit=async e=>{
  else{
  checkedRepo={...data,url}
  const panel=$('#repoPreview')
- panel.textContent=data.name+' · '+data.count+' 篇（含回收站）\n分支 main\n导入后，后续编辑会推送到此仓库。'
+ panel.textContent=(data.legacy?'旧格式将仅在缓存中转换，首次推送需要确认。\n':'')+data.name+' · '+data.count+' 篇（含回收站）\n分支 main\n导入后，后续编辑会推送到此仓库。'
  panel.hidden=false
  $('#submitBook').textContent='确认导入并关联'
  message.textContent=''
