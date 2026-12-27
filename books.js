@@ -15,7 +15,7 @@ function showError(x){
  b.onclick=()=>$('#manage').click()
 }
 setInterval(async()=>{
- if(!ready||!book?.url||document.hidden)return
+ if(connected||!ready||!book?.url||document.hidden)return
  try{showError((await (await request('books')).json()).find(x=>x.id===bookId))}catch{}
 },6000)
 async function jobResult(result){
@@ -167,7 +167,7 @@ $('#bookForm').onsubmit=async e=>{
  if(open)await switchBook(open)
 }
 ui.oncancel=e=>{if(working)e.preventDefault()}
-setInterval(()=>{if(ui.open&&!working&&!binding&&!$('#bookName').value&&!$('#gitUrl').value)refreshBooks().catch(()=>{})},6000)
+setInterval(()=>{if(!connected&&ui.open&&!working&&!binding&&!$('#bookName').value&&!$('#gitUrl').value)refreshBooks().catch(()=>{})},6000)
 $('#load').onclick=async()=>{
  await $('#manage').onclick()
  if(ui.open){bookMode(true);$('#gitUrl').focus()}
@@ -261,7 +261,7 @@ async function start(){
  button(box,'新建笔记本',()=>$('#manage').click())
  }
  ready=true;$('article').inert=$('aside').inert=false
- state('共享缓存')
+ state('共享缓存');connect()
  }catch(e){state('无法加载 · '+e.message,true)}
 }
 $('#retry').onclick=()=>!ready?start():dirty?flush():location.reload()

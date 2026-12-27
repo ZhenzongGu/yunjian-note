@@ -64,16 +64,147 @@ static const char *editor(Req *r){
 static void expire(void){
  sql("CREATE TEMP TABLE IF NOT EXISTS leases(book INTEGER,k TEXT,owner TEXT,until INTEGER,PRIMARY KEY(book,k));DELETE FROM leases WHERE until<=unixepoch()");
 }
-static void leases(Req *r,int book,sqlite3_int64 rev,const char *body,int len){
- const char *who=editor(r);
- if(!*who||len>65536||!body)return reply(r,400,"{}");
+static int apply_leases(const char *who,int book,const char *body,int len){
+ if(!*who||len>65536||!body)return 0;
  expire();
  sqlite3_stmt *s=stmt("DELETE FROM leases WHERE book=?1 AND owner=?2 AND k IN (SELECT value FROM json_each(?3,'$.release'))");
  sqlite3_bind_int(s,1,book);sqlite3_bind_text(s,2,who,-1,SQLITE_STATIC);sqlite3_bind_text(s,3,body,len,SQLITE_STATIC);
- if(!finish(s))return reply(r,400,"{}");
- s=stmt("INSERT INTO leases SELECT ?1,value,?2,unixepoch()+30 FROM json_each(?3,'$.take') WHERE type='text' AND length(value)<=512 LIMIT 512 ON CONFLICT(book,k) DO UPDATE SET until=excluded.until WHERE owner=excluded.owner");
+ if(!finish(s))return 0;
+ s=stmt("INSERT INTO leases SELECT ?1,value,?2,unixepoch()+30 FROM json_each(?3,'$.take') WHERE type='text' AND length(value)<=512 AND json_valid(value) LIMIT 512 ON CONFLICT(book,k) DO UPDATE SET until=excluded.until WHERE owner=excluded.owner");
  sqlite3_bind_int(s,1,book);sqlite3_bind_text(s,2,who,-1,SQLITE_STATIC);sqlite3_bind_text(s,3,body,len,SQLITE_STATIC);
- if(!finish(s))return reply(r,400,"{}");
+ if(!finish(s))return 0;
+ return 1;
+}
+#include <wslay/wslay.h>
+#include <event2/bufferevent.h>
+#include <strings.h>
+typedef struct Peer {
+ struct Peer *next;
+ struct evhttp_connection *conn;
+ struct bufferevent *bev;
+ wslay_event_context_ptr ws;
+ char owner[33],*last;
+ int book,dead;
+} Peer;
+static Peer *peers;
+static ssize_t ws_in(wslay_event_context_ptr ctx,uint8_t *buf,size_t n,int flags,void *arg){
+ (void)flags;
+ size_t got=bufferevent_read(((Peer*)arg)->bev,buf,n);
+ if(got)return got;
+ wslay_event_set_error(ctx,WSLAY_ERR_WOULDBLOCK);return -1;
+}
+static ssize_t ws_out(wslay_event_context_ptr ctx,const uint8_t *buf,size_t n,int flags,void *arg){
+ (void)ctx;(void)flags;
+ struct bufferevent *bev=((Peer*)arg)->bev;
+ if(evbuffer_get_length(bufferevent_get_output(bev))>1024*1024||bufferevent_write(bev,buf,n))return -1;
+ return n;
+}
+static void snapshot(Peer *p,int ack){
+ if(p->dead||!*p->owner)return;
+ sqlite3_stmt *s=stmt("SELECT json_object('rev',coalesce((SELECT rev FROM books WHERE id=?1),0),"
+ "'locks',json((SELECT json_group_object(k,owner=?2) FROM leases WHERE book=?1)),"
+ "'online',(SELECT count(*) FROM books),'git',(SELECT json_object('err',err,'rev',rev,'pushed',pushed,'queued',EXISTS(SELECT 1 FROM pending WHERE book=?1)) FROM books WHERE id=?1))");
+ sqlite3_bind_int(s,1,p->book);sqlite3_bind_text(s,2,p->owner,-1,SQLITE_STATIC);
+ if(sqlite3_step(s)==SQLITE_ROW){
+ const char *v=(const char*)sqlite3_column_text(s,0);
+ if(ack||!p->last||strcmp(p->last,v)){
+ free(p->last);p->last=strdup(v);
+ char *msg=sqlite3_mprintf("[%d,%s]",ack,v);
+ if(!msg)p->dead=1;
+ else{
+ struct wslay_event_msg frame={WSLAY_TEXT_FRAME,(const uint8_t*)msg,strlen(msg)};
+ if(wslay_event_queue_msg(p->ws,&frame))p->dead=1;
+ sqlite3_free(msg);
+ }
+ }
+ }else p->dead=1;
+ sqlite3_finalize(s);
+}
+static void broadcast(void){
+ if(!peers)return;
+ expire();
+ for(Peer *p=peers;p;p=p->next){
+ snapshot(p,0);
+ if(!p->dead&&wslay_event_send(p->ws))p->dead=1;
+ }
+}
+static void ws_message(wslay_event_context_ptr ctx,const struct wslay_event_on_msg_recv_arg *m,void *arg){
+ (void)ctx;Peer *p=arg;
+ if(m->opcode!=WSLAY_TEXT_FRAME||p->dead)return;
+ if(wslay_event_get_queued_msg_count(ctx)>16){p->dead=1;return;}
+ sqlite3_stmt *s=stmt("SELECT json_extract(?1,'$.owner'),json_extract(?1,'$.book'),json_extract(?1,'$.id'),json_extract(?1,'$.generation')");
+ sqlite3_bind_text(s,1,(const char*)m->msg,m->msg_length,SQLITE_STATIC);
+ int ack=0;
+ if(sqlite3_step(s)==SQLITE_ROW){
+ const char *owner=(const char*)sqlite3_column_text(s,0),*epoch=(const char*)sqlite3_column_text(s,3);
+ int book=sqlite3_column_int(s,1);
+ if(owner&&strlen(owner)==32&&strspn(owner,"0123456789abcdef")==32&&epoch&&!strcmp(epoch,generation)&&
+ (!*p->owner||(!strcmp(p->owner,owner)&&p->book==book))){
+ strcpy(p->owner,owner);p->book=book;ack=sqlite3_column_int(s,2);
+ }
+ }
+ sqlite3_finalize(s);
+ if(ack<=0||!apply_leases(p->owner,p->book,(const char*)m->msg,m->msg_length)){p->dead=1;return;}
+ snapshot(p,ack);
+}
+static void ws_drop(Peer *p){
+ Peer **slot=&peers;
+ while(*slot&&*slot!=p)slot=&(*slot)->next;
+ if(!*slot)return;
+ *slot=p->next;
+ int shared=0;
+ for(Peer *q=peers;q;q=q->next)if(!strcmp(q->owner,p->owner))shared=1;
+ if(!shared&&*p->owner){
+ sqlite3_stmt *s=stmt("DELETE FROM leases WHERE owner=?");
+ sqlite3_bind_text(s,1,p->owner,-1,SQLITE_STATIC);finish(s);
+ }
+ bufferevent_setcb(p->bev,NULL,NULL,NULL,NULL);
+ evhttp_connection_free(p->conn);
+ wslay_event_context_free(p->ws);free(p->last);free(p);
+ broadcast();
+}
+static void ws_read(struct bufferevent *bev,void *arg){
+ (void)bev;Peer *p=arg;
+ if(wslay_event_recv(p->ws)||p->dead){ws_drop(p);return;}
+ broadcast();
+ if(!wslay_event_want_read(p->ws)){
+ p->dead=1;bufferevent_disable(p->bev,EV_READ);
+ }
+}
+static void ws_error(struct bufferevent *bev,short events,void *arg){
+ (void)bev;(void)events;ws_drop(arg);
+}
+static void ws_tick(evutil_socket_t fd,short what,void *arg){
+ (void)fd;(void)what;(void)arg;
+ for(Peer *p=peers,*next;p;p=next){next=p->next;if(p->dead)ws_drop(p);}
+ broadcast();
+}
+static void upgrade(Req *r){
+ struct evkeyvalq *h=evhttp_request_get_input_headers(r);
+ const char *key=evhttp_find_header(h,"Sec-WebSocket-Key"),*origin=evhttp_find_header(h,"Origin"),
+ *v=evhttp_find_header(h,"Sec-WebSocket-Version"),*u=evhttp_find_header(h,"Upgrade"),*c=evhttp_find_header(h,"Connection");
+ if(evhttp_request_get_command(r)!=EVHTTP_REQ_GET||!origin||strcmp(origin,origin_url)||!key||strlen(key)!=24||
+ !v||strcmp(v,"13")||!u||strcasecmp(u,"websocket")||!c||!strcasestr(c,"upgrade"))return reply(r,403,"{}");
+ unsigned char hash[20],accept[32],decoded[24];char input[64],response[256];
+ if(strcmp(key+22,"==")||EVP_DecodeBlock(decoded,(const unsigned char*)key,24)!=18)return reply(r,400,"{}");
+ snprintf(input,sizeof input,"%s258EAFA5-E914-47DA-95CA-C5AB0DC85B11",key);
+ SHA1((unsigned char*)input,strlen(input),hash);EVP_EncodeBlock(accept,hash,20);
+ struct wslay_event_callbacks callbacks={.recv_callback=ws_in,.send_callback=ws_out,.on_msg_recv_callback=ws_message};
+ Peer *p=calloc(1,sizeof *p);
+ if(!p||wslay_event_context_server_init(&p->ws,&callbacks,p)){free(p);return reply(r,500,"{}");}
+ wslay_event_config_set_max_recv_msg_length(p->ws,65536);
+ p->next=peers;peers=p;
+ p->conn=evhttp_request_get_connection(r);p->bev=evhttp_connection_get_bufferevent(p->conn);
+ bufferevent_setcb(p->bev,ws_read,NULL,ws_error,p);
+ struct timeval timeout={45,0};
+ bufferevent_set_timeouts(p->bev,&timeout,&timeout);
+ snprintf(response,sizeof response,"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: %s\r\n\r\n",accept);
+ bufferevent_write(p->bev,response,strlen(response));bufferevent_enable(p->bev,EV_READ|EV_WRITE);
+}
+static void leases(Req *r,int book,sqlite3_int64 rev,const char *body,int len){
+ const char *who=editor(r);
+ if(!apply_leases(who,book,body,len))return reply(r,400,"{}");
+ broadcast();sqlite3_stmt *s;
  version(r,rev);
  s=stmt("SELECT json_group_object(k,owner=?2) FROM leases WHERE book=?1");
  sqlite3_bind_int(s,1,book);sqlite3_bind_text(s,2,who,-1,SQLITE_STATIC);jsonrow(r,s);
@@ -105,7 +236,7 @@ static void store(Req *r,const char *body,int len,sqlite3_int64 rev,int book){
  int ok=sqlite3_step(s)==SQLITE_DONE&&sqlite3_changes(db)==1;
  sqlite3_finalize(s);
  if(!ok)return reply(r,400,"{}");
- version(r,rev+1);
+ broadcast();version(r,rev+1);
  reply(r,200,"{}");
 }
 static void asset(Req *r,const char *body,int len){
@@ -133,8 +264,10 @@ static void route(Req *r,void *unused){
  const char *host=evhttp_find_header(evhttp_request_get_input_headers(r),"Host");
  header(r,"X-Content-Type-Options","nosniff");
  header(r,"Cache-Control","no-store");
- header(r,"Content-Security-Policy","default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'");
+ char policy[768];snprintf(policy,sizeof policy,"connect-src 'self' wss://%s; default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",authority);
+ header(r,"Content-Security-Policy",policy);
  if(!host||strcmp(host,authority))return reply(r,403,"{}");
+ if(!strcmp(p,"/ws"))return upgrade(r);
  if(!strncmp(p,"/api/",5)){
  const char *epoch=evhttp_find_header(evhttp_request_get_input_headers(r),"X-Cache-Generation");
  header(r,"X-Cache-Generation",generation);
@@ -297,5 +430,7 @@ int main(int argc,char **argv){
   evhttp_set_gencb(h,i?route:redirect_https,NULL);
   if(evhttp_bind_socket(h,host,i?https:http)){fprintf(stderr,"Cannot bind %s:%d\n",host,i?https:http);return 1;}
  }
+ struct event *ticker=event_new(base,-1,EV_PERSIST,ws_tick,NULL);
+ struct timeval interval={1,0};event_add(ticker,&interval);
  return event_base_dispatch(base);
 }

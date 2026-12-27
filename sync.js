@@ -76,8 +76,58 @@ function paintLocks(){
  el.classList.toggle('editing',locks[el.leaseKey]===1)
  }
 }
+let socket=null,connected=false,sequence=0,retryDelay=1000,seenRev=0,seenBooks=0,lastSent=0,leaving=false
+const outstanding=new Map()
+function sendLocks(take,release){
+ const id=++sequence,ws=socket
+ return new Promise((resolve,reject)=>{
+ const timeout=setTimeout(()=>{ws.close();reject(Error('协作连接超时'))},6000)
+ outstanding.set(id,{resolve,reject,timeout})
+ lastSent=Date.now()
+ ws.send(JSON.stringify({id,book:bookId,owner:editorId,generation:cacheGeneration,take,release}))
+ })
+}
+function connect(){
+ if(leaving||socket||!ready||location.protocol!=='https:')return
+ const ws=socket=new WebSocket('wss://'+location.host+'/ws')
+ let previous=''
+ const opening=setTimeout(()=>{if(!connected)ws.close()},8000)
+ ws.onopen=()=>sendLocks([],[]).catch(()=>ws.close())
+ ws.onmessage=e=>{
+ if(socket!==ws)return
+ const [id,data]=JSON.parse(e.data)
+ connected=true;retryDelay=1000;clearTimeout(opening)
+ seenRev=data.rev;seenBooks=data.online
+ locks=data.locks;paintLocks()
+ if(data.git){
+ showError(data.git)
+ const status=JSON.stringify(data.git)
+ if(status!==previous&&ui.open&&!working&&!binding&&!$('#bookName').value&&!$('#gitUrl').value)refreshBooks().catch(()=>{})
+ previous=status
+ }
+ const pending=outstanding.get(id)
+ if(pending){clearTimeout(pending.timeout);outstanding.delete(id);pending.resolve(data.rev)}
+ if(!id||!bookId||seenRev!==rev)queueMicrotask(syncChanges)
+ }
+ ws.onclose=()=>{
+ clearTimeout(opening)
+ if(socket!==ws)return
+ socket=null;connected=false
+ for(const pending of outstanding.values()){clearTimeout(pending.timeout);pending.reject(Error('协作连接已断开'))}
+ outstanding.clear()
+ if(!leaving){
+ setTimeout(connect,retryDelay)
+ retryDelay=Math.min(30000,retryDelay*2)
+ }
+ }
+}
+window.addEventListener('pageshow',()=>{leaving=false;connect()})
+window.addEventListener('pagehide',()=>{leaving=true;socket?.close()})
 function lease(take=[],release=[]){
  const run=async()=>{
+ if(connected&&socket?.readyState===WebSocket.OPEN){
+ try{return await sendLocks(take,release)}catch{}
+ }
  const r=await request('leases',JSON.stringify({take,release}))
  locks=await r.json();paintLocks()
  return revision(r)
@@ -174,12 +224,12 @@ async function flush(){
 window.onbeforeunload=e=>{if(dirty){e.preventDefault();e.returnValue=true}}
 document.addEventListener('visibilitychange',()=>{if(document.hidden)flush()})
 let polling=false
-setInterval(async()=>{
+async function syncChanges(){
  if(!ready||polling||document.hidden)return
  polling=true
  try{
  if(!bookId){
- if(!working&&!$('dialog[open]')&&(await (await request('books')).json()).length)location.reload()
+ if(!working&&!$('dialog[open]')&&(connected?seenBooks:(await (await request('books')).json()).length))location.reload()
  return
  }
  if(Date.now()-lastTouch>25000||!Array.from(document.querySelectorAll('#blocks>section')).some(el=>el.leaseKey===activeKey))activeKey=''
@@ -187,7 +237,7 @@ setInterval(async()=>{
  const renew=activeKey&&locks[activeKey]!==0&&Date.now()-leaseAt>8000
  if(renew)leaseAt=Date.now()
  const before=rev
- const version=await lease(renew?[activeKey]:[],release)
+ const version=connected&&!renew&&!release.length?seenRev:await lease(renew?[activeKey]:[],release)
  if(before===version||busy||before!==rev||cancelBlockDrag||$('dialog[open]'))return
  const [id,a]=await remote()
  if(busy||before!==rev||cancelBlockDrag)return
@@ -196,7 +246,12 @@ setInterval(async()=>{
  else state('已同步')
  }catch{if(!dirty)state('连接中断',true)}
  finally{polling=false}
+}
+setInterval(()=>{
+ if(connected&&Date.now()-lastSent>14000)sendLocks([],[]).catch(()=>{})
+ syncChanges()
 },1000)
+document.addEventListener('visibilitychange',()=>{if(!document.hidden){connect();syncChanges()}})
 // Older restored copies may have multiple generated suffixes.
 function noteTitle(n){
  return (n?.title||'').replace(/(?: · 版本 [0-9]+)+$/u,'')

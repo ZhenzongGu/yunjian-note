@@ -96,7 +96,7 @@ YJ_GIT_COMMIT_TIME=23:00
 
 ### 多页面协作
 
-不同页面可同时编辑同一篇笔记中的不同组件。蓝色轮廓表示本页正在编辑，其他页面占用的组件显示只读。整块代码、表格、时序图和画板分别作为独立组件。前台页面约每秒检查一次变更，保留未改动组件的编辑器。切换组件或离开页面释放锁，空闲约 25 秒停止占用；断线后锁在最后一次续租 30 秒后失效。极短时间内抢写同一组件或断线后内容冲突时，冲突内容保留为另一篇副本。保存仍以整册为单位，使用修订校验和组件级合并。标题和目录使用冲突检测，不占用组件锁。编辑锁仅用于协作，不提供身份认证。
+不同页面可同时编辑同一篇笔记中的不同组件。蓝色轮廓表示本页正在编辑，其他页面占用的组件显示只读。整块代码、表格、时序图和画板分别作为独立组件。网页通过与 HTTPS 同端口的 WSS /ws 接收组件锁、笔记变更及 Git 状态通知，笔记正文仍由 HTTPS 读写。空闲时约 15 秒一次心跳，连接失败后自动重连，期间回退为 HTTPS 轮询。使用反向代理时需支持 WebSocket Upgrade 并保留 Host 和 Origin。前台页面收到通知后按需加载，保留未改动组件的编辑器。切换组件或离开页面释放锁，空闲约 25 秒停止占用；断线后锁在最后一次续租 30 秒后失效。极短时间内抢写同一组件或断线后内容冲突时，冲突内容保留为另一篇副本。保存仍以整册为单位，使用修订校验和组件级合并。标题和目录使用冲突检测，不占用组件锁。编辑锁仅用于协作，不提供身份认证。
 
 ### 为笔记仓库配置 Git
 
@@ -104,10 +104,18 @@ YJ_GIT_COMMIT_TIME=23:00
 
 ## 可选构建
 
-仅修改后端时在仓库根目录运行以下命令。构建脚本使用 C11、静态 libevent、SQLite、OpenSSL 及系统库，依赖 SQLite JSON 函数。已在 GCC 12 下编译。编译生成 ./yunjian，运行服务前请确保网页资源、证书和环境配置齐全。
+仅修改后端时在仓库根目录运行以下命令。构建脚本使用 C11、静态 Wslay、libevent、SQLite、OpenSSL 及系统库，依赖 SQLite JSON 函数。已在 GCC 12 下编译。编译生成 ./yunjian，运行服务前请确保网页资源、证书和环境配置齐全。
 
 ```sh
-sudo apt-get install build-essential libevent-dev libsqlite3-dev libssl-dev
+sudo apt-get install build-essential libevent-dev libsqlite3-dev libssl-dev libwslay-dev
+# 若发行版只有动态 libwslay，启用 Debian deb-src 后从源码编译静态对象
+if [ ! -f "$(gcc -print-file-name=libwslay.a)" ]; then
+  mkdir -p "deps/usr/lib/$(gcc -print-multiarch)"
+  out="$PWD/deps/usr/lib/$(gcc -print-multiarch)/wslay.o"
+  (cd "$(mktemp -d)" && apt-get source wslay && cd wslay-*/ && \
+    gcc -O2 -DHAVE_ARPA_INET_H -DHAVE_NETINET_IN_H -Ilib -c lib/wslay*.c && \
+    gcc -r -nostdlib wslay*.o -o "$out")
+fi
 bash compile.sh
 mv yunjian bin/yunjian-linux-x86_64
 sha256sum bin/yunjian-linux-x86_64 > bin/SHA256SUMS
