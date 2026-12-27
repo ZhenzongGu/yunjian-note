@@ -37,7 +37,7 @@ static void create_book(Req *r,int book,const char *body,int len){
  if(sqlite3_step(q)!=SQLITE_ROW||sqlite3_column_type(q,0)!=SQLITE_TEXT||sqlite3_column_type(q,1)!=SQLITE_TEXT){sqlite3_finalize(q);return reply(r,400,"{}");}
  const char *name=(const char*)sqlite3_column_text(q,0),*url=(const char*)sqlite3_column_text(q,1);
 
- if((book==0&&!*name)||(book==-3&&(strlen(name)!=40||strspn(name,"0123456789abcdef")!=40))||strlen(name)>240||strlen(url)>600||strlen(url)!=(size_t)sqlite3_column_bytes(q,1)||!*url||!valid_url(url)){
+ if((book==0&&!*name)||(book==-3&&((strlen(name)!=40&&strlen(name)!=64)||strlen(name)!=(size_t)sqlite3_column_bytes(q,0)||strspn(name,"0123456789abcdef")!=strlen(name)))||strlen(name)>240||strlen(url)>600||strlen(url)!=(size_t)sqlite3_column_bytes(q,1)||!*url||!valid_url(url)){
  sqlite3_finalize(q);return reply(r,400,"\"请填写有效的名称及 HTTPS 或 git@主机:路径 格式的地址，不含密码\"");}
  sqlite3_stmt *s;
  s=stmt("INSERT INTO jobs(target,name,url) SELECT ?1,?2,?3 WHERE NOT EXISTS(SELECT 1 FROM books WHERE url=?3 OR (id=?1 AND url IS NOT NULL)) AND NOT EXISTS(SELECT 1 FROM jobs WHERE status='pending' AND (url=?3 OR (target=?1 AND ?1>0)))");

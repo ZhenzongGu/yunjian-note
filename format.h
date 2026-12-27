@@ -1,5 +1,5 @@
 #pragma once
-#define YJ_VERSION "1.0.0"
+#define YJ_VERSION "1.1.0"
 #define YJ_SCHEMA 1
 #define NEW_MANIFEST "{\"format\":\"yunjian\",\"schema_version\":1,\"created_by\":\"" YJ_VERSION "\",\"last_saved_by\":\"" YJ_VERSION "\",\"minimum_reader_version\":\"1.0.0\"}"
 #define LEGACY_MANIFEST "{\"format\":\"yunjian\",\"schema_version\":1,\"created_by\":\"legacy\",\"last_saved_by\":\"" YJ_VERSION "\",\"minimum_reader_version\":\"1.0.0\"}"

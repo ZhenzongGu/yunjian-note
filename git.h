@@ -2,7 +2,7 @@
 #include <errno.h>
 #include <sys/resource.h>
 #include <sys/file.h>
-static int run_git(int output,const char *path,const char *const args[]){
+static int git_process(int trace,int output,const char *path,const char *const args[]){
  const char *cmd[40]={"/usr/bin/timeout","-k","3","45","/usr/bin/git","-c","core.hooksPath=/dev/null","-c","http.followRedirects=false","-c","http.sslVerify=true","-c","user.name=Yunjian","-c","user.email=notes@localhost",NULL};
  int i=15;for(int j=0;args[j];j++)cmd[i++]=args[j];cmd[i]=NULL;
  pid_t pid=fork();
@@ -13,33 +13,59 @@ static int run_git(int output,const char *path,const char *const args[]){
  if(fd<0)_exit(126);
  for(int n=0;n<3;n++)dup2(fd,n);
  if(output>=0){struct rlimit cap={20*MB,20*MB};if(setrlimit(RLIMIT_FSIZE,&cap))_exit(126);dup2(output,1);}
+ if(trace>=0){
+  if(dup2(trace,3)<0||fcntl(3,F_SETFD,0)<0||setenv("GIT_TRACE_PACKET","3",1))_exit(126);
+  struct rlimit limit={MB,MB};if(setrlimit(RLIMIT_FSIZE,&limit))_exit(126);
+ }
  execv(cmd[0],(char *const*)cmd);_exit(127);
  }
  int st;while(waitpid(pid,&st,0)<0)if(errno!=EINTR)return -1;
  return WIFEXITED(st)?WEXITSTATUS(st):-1;
 }
+#define run_git(...) git_process(-1,__VA_ARGS__)
 #define git(dir,...) run_git(-1,dir,(const char *const[]){__VA_ARGS__,NULL})
 static int write_data(const char *dir,const char *name,const void *data,int n){
  char path[200];snprintf(path,sizeof path,"%s/%s",dir,name);
  int fd=open(path,O_WRONLY|O_CREAT|O_TRUNC|O_NOFOLLOW,0600);if(fd<0)return 0;
  int ok=write(fd,data,n)==n;return close(fd)==0&&ok;
 }
+// Empty remotes have no OID. Read Git's capability advertisement via an
+// anonymous, bounded descriptor. Never persist or expose the packet trace.
 static const char *reserve(const char *dir,const char *url){
- int rc=git(".","ls-remote","--exit-code",url);
+ FILE *f=tmpfile();if(!f)return "local";
+ int rc=git_process(fileno(f),-1,".",(const char *const[]){"-c","protocol.version=2","ls-remote","--exit-code",url,NULL});
+ rewind(f);
+ char line[4096];int bits=0;
+ while(fgets(line,sizeof line,f)){
+  char *in=strstr(line,"< ");
+  char *cap=in?strstr(in," object-format="):NULL;
+  if(!cap)continue;
+  cap+=15;
+  int next=!strncmp(cap,"sha256",6)&&strchr(" \r\n",cap[6])?256:
+           !strncmp(cap,"sha1",4)&&strchr(" \r\n",cap[4])?1:-1;
+  if(next<0||(bits&&bits!=next)){bits=-1;break;}
+  bits=next;
+ }
+ fclose(f);
  if(rc==0)return "nonempty";
  if(rc!=2)return "unreachable";
- if(mkdir(dir,0700)||git(dir,"init","-b","main"))return "local";
+ if(bits<0)return "format";
+ // Legacy servers without this capability use SHA-1.
+ if(mkdir(dir,0700))return "local";
+ if(git(dir,"init","-b","main",bits==256?"--object-format=sha256":"--object-format=sha1"))return "format";
  if(git(dir,"commit","--allow-empty","-m","Initialize Yunjian notebook"))return "commit";
  // Check again after initialization. The lease prevents replacing an existing main.
  if(git(dir,"ls-remote","--exit-code",url)!=2)return "changed";
  if(git(dir,"push","--force-with-lease=refs/heads/main:",url,"HEAD:refs/heads/main"))return "denied";
  return "ok";
 }
-static int head_id(const char *dir,char oid[41]){
+static int head_id(const char *dir,char oid[65]){
  FILE *f=tmpfile();if(!f)return 0;
  int rc=run_git(fileno(f),dir,(const char *const[]){"rev-parse","--verify","HEAD",NULL});
- rewind(f);oid[40]=0;
- int ok=!rc&&fread(oid,1,40,f)==40&&fgetc(f)=='\n'&&strspn(oid,"0123456789abcdef")==40;
+ rewind(f);
+ size_t len=fread(oid,1,65,f);
+ int ok=!rc&&(len==41||len==65)&&oid[len-1]=='\n'&&fgetc(f)==EOF&&!ferror(f);
+ if(ok){oid[len-1]=0;ok=strspn(oid,"0123456789abcdef")==len-1;}
  fclose(f);return ok;
 }
 static int marker(const char *dir,const char *uuid,const char *url){
@@ -90,9 +116,18 @@ static const char *recover_git(char *dir,const char *url,int jobid,int preview,c
  if(!mkdtemp(dir))return "local";
  const char *status="local";
  int legacy=0;char *manifest=NULL;
- char oid[41],uuid[33],*meta=NULL,*doc=NULL,*name=NULL;
+ char oid[65],uuid[33],*meta=NULL,*doc=NULL,*name=NULL;
  int n=0,count=0;
- if(git(dir,"init","-b","main"))goto done;
+ FILE *refs=tmpfile();if(!refs)goto done;
+ int rc=run_git(fileno(refs),dir,(const char *const[]){"ls-remote","--exit-code","--refs",url,"refs/heads/main",NULL});
+ rewind(refs);
+ char ref[128]={0};
+ int found=!rc&&fgets(ref,sizeof ref,refs)&&fgetc(refs)==EOF&&!ferror(refs);
+ fclose(refs);
+ if(!found){status="unreachable";goto done;}
+ size_t len=strspn(ref,"0123456789abcdef");
+ if((len!=40&&len!=64)||strcmp(ref+len,"\trefs/heads/main\n")){status="format";goto done;}
+ if(git(dir,"init","-b","main",len==64?"--object-format=sha256":"--object-format=sha1")){status="format";goto done;}
  status="unreachable";
  if(git(dir,"-c","fetch.fsckObjects=true","fetch","--no-tags","--no-recurse-submodules",url,"refs/heads/main"))goto done;
  status="invalid";
@@ -178,7 +213,7 @@ static int job(void){
  int id=sqlite3_column_int(s,0);char dir[80],url[640];
  snprintf(dir,sizeof dir,"repos/job-%d",id);
  int target=sqlite3_column_int(s,2);
- char expected[41];snprintf(expected,sizeof expected,"%s",sqlite3_column_text(s,3));
+ char expected[65];snprintf(expected,sizeof expected,"%s",sqlite3_column_text(s,3));
  snprintf(url,sizeof url,"%s",sqlite3_column_text(s,1));sqlite3_finalize(s);
  if(target==-2||target==-3){
  strcpy(dir,"repos/recovered-XXXXXX");
@@ -243,7 +278,7 @@ static int sync_git(void){
  char *manifest=strdup((const char*)sqlite3_column_text(s,8));
  char *message=strdup((const char*)sqlite3_column_text(s,7));
  char *name=strdup((const char*)sqlite3_column_text(s,6));
- char uuid[33],oid[41];snprintf(uuid,sizeof uuid,"%s",sqlite3_column_text(s,5));
+ char uuid[33],oid[65];snprintf(uuid,sizeof uuid,"%s",sqlite3_column_text(s,5));
  sqlite3_finalize(s);
  if(!doc||!dir||!url||!name||!message||!manifest)exit(1);
  int ok=write_data(dir,"manifest.json",manifest,strlen(manifest))&&write_data(dir,"notebook.name",name,strlen(name))&&marker(dir,uuid,url)&&write_data(dir,"notes.json",doc,strlen(doc));

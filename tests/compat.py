@@ -22,7 +22,8 @@ with tempfile.TemporaryDirectory() as t:
  run('./yj.sh check --cache-dir '+t+'/absent',False)
  run('./yj.sh cache-init')
  assert pathlib.Path('runtime/current').resolve().parent==pathlib.Path(t+'/disk')
- run('git init --bare test.git')
+ fmt=os.environ.get('TEST_FORMAT','sha1')
+ run('git init --bare --object-format='+fmt+' test.git')
  pathlib.Path('cfg').write_text('[url "file://'+t+'/"]\n insteadOf = https://test.invalid/\n')
  os.environ.update(GIT_CONFIG_GLOBAL=t+'/cfg',GIT_CONFIG_NOSYSTEM='1')
  for name in ['server.c','books.h','git.h','format.h']:
@@ -80,7 +81,9 @@ with tempfile.TemporaryDirectory() as t:
   return result.get('preview')
  run('./yj.sh cache-init');start()
  try:
-  assert not check('preview')['legacy']
+  checked=check('preview')
+  assert not checked['legacy'] and checked['commit']==head().decode().strip()
+  assert len(checked['commit'])==(64 if fmt=='sha256' else 40)
   for change in [{'schema_version':2},{'minimum_reader_version':'2.0.0'}]:
    (f/'manifest.json').write_text(json.dumps({**manifest,**change}));publish();check('unsupported')
   (f/'manifest.json').write_text('{');publish();check('invalid')

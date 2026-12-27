@@ -1558,7 +1558,7 @@ setInterval(async()=>{
 },6000)
 async function jobResult(result){
  if(!result.job)return result.id
- const errors={unsupported:'此笔记本需要更新的云笺或包含不支持的组件，已停止导入。',invalid:'导入失败，笔记本为空、格式无效或地址不匹配。',advanced:'检查后远程提交发生变化，请重新检查。',duplicate:'此笔记本已关联或正在恢复。',asset:'附件缺失、过大或校验失败，已取消恢复。',commit:'Git 初始化提交失败，请检查 NAS Git 环境。',nonempty:'仓库非空，不能绑定。请使用没有分支和标签的空仓库。',unreachable:'仓库为空、缺少 main 分支或无法访问，请检查地址和权限。',denied:'写入失败，请确认空仓库和写权限。',changed:'仓库状态变化，已取消绑定。',local:'NAS Git 初始化失败。'}
+ const errors={unsupported:'此笔记本需要更新的云笺或包含不支持的组件，已停止导入。',invalid:'导入失败，笔记本为空、格式无效或地址不匹配。',advanced:'检查后远程提交发生变化，请重新检查。',duplicate:'此笔记本已关联或正在恢复。',asset:'附件缺失、过大或校验失败，已取消恢复。',commit:'Git 初始化提交失败，请检查 NAS Git 环境。',nonempty:'仓库非空，不能绑定。请使用没有分支和标签的空仓库。',unreachable:'仓库为空、缺少 main 分支或无法访问，请检查地址和权限。',format:'无法识别或初始化 Git 对象格式，请检查 NAS 的 Git 是否支持 SHA-1 和 SHA-256。',denied:'首次推送失败，请检查写权限、分支保护和网络连接。',changed:'仓库状态变化，已取消绑定。',local:'NAS Git 初始化失败。'}
  for(let i=0;i<180;i++){
  await delay(1000)
  const j=await (await request('job/'+result.job)).json()

@@ -10,5 +10,6 @@ version=$(bin/yunjian-linux-x86_64 --version)
 grep -Fx "#define YJ_VERSION \"$version\"" format.h
 git diff --check
 git diff --cached --check
-python3 tests/compat.py
+TEST_FORMAT=sha1 python3 tests/compat.py
+TEST_FORMAT=sha256 python3 tests/compat.py
 echo "云笺 v$version 兼容性检查通过"

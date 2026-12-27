@@ -4,6 +4,11 @@
 
 ## 未发布
 
+## [v1.1.0](https://github.com/ZhenzongGu/yunjian-note/releases/tag/v1.1.0) · 2026-12-27
+
+- 新增对 SHA-256 Git 仓库的新建、预览、导入和同步支持，保留 SHA-1 支持。笔记格式保持 V1。
+- 区分 Git 对象格式初始化失败和首次推送失败。
+
 - 维护：明确 Codex 判断版本、维护变更日志、执行回归测试及发布标签的流程。
 
 ## [v1.0.0](https://github.com/ZhenzongGu/yunjian-note/releases/tag/v1.0.0) · 2026-12-27
