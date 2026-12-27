@@ -4,6 +4,11 @@
 
 ## 未发布
 
+## [v1.2.0](https://github.com/ZhenzongGu/yunjian-note/releases/tag/v1.2.0) · 2026-12-27
+
+- 新增每本笔记独立的 HTTPS 用户名与 Token 认证、公开笔记匿名只读导入。
+- 保留共享缓存与 NAS 环境认证。同一仓库可在 SSH 与 HTTPS 之间切换。
+
 ## [v1.1.0](https://github.com/ZhenzongGu/yunjian-note/releases/tag/v1.1.0) · 2026-12-27
 
 - 新增对 SHA-256 Git 仓库的新建、预览、导入和同步支持，保留 SHA-1 支持。笔记格式保持 V1。

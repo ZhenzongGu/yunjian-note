@@ -1207,8 +1207,8 @@ function normalize(a,fresh=false){
 function state(s,failed=false){
  $('#state').textContent=s;$('#state').classList.toggle('error',failed);$('#retry').hidden=!failed
 }
-async function request(url,body,targetBook=bookId){
- const opts={cache:'no-store',signal:AbortSignal.timeout(60000),headers:{'X-Book':String(targetBook),'X-Editor':editorId}}
+async function request(url,body,targetBook=bookId,auth={}){
+ const opts={redirect:'error',cache:'no-store',signal:AbortSignal.timeout(60000),headers:{...auth,'X-Book':String(targetBook),'X-Editor':editorId}}
  if(cacheGeneration)opts.headers['X-Cache-Generation']=cacheGeneration
  if(body!==undefined)Object.assign(opts,{method:'POST',headers:{...opts.headers,'X-Yunjian':'1','If-Match':'"'+rev+'"'},body})
  const r=await fetch('/api/'+url,opts)
@@ -1230,6 +1230,7 @@ async function remote(){
  return [revision(r),a.length?normalize(a):[]]
 }
 function save(){
+ if(book?.readonly)return
  if(!ready)return
  ids(notes);dirty=true;editTime=Date.now();state('待保存');list()
  clearTimeout(timer);timer=setTimeout(flush,700)
@@ -1252,7 +1253,7 @@ function changedKeys(){
 }
 function paintLocks(){
  for(const el of document.querySelectorAll('#blocks>section')){
- const blocked=locks[el.leaseKey]===0
+ const blocked=!!book?.readonly||locks[el.leaseKey]===0
  el.inert=blocked
  el.classList.toggle('occupied',blocked)
  el.classList.toggle('editing',locks[el.leaseKey]===1)
@@ -1471,6 +1472,11 @@ function render(){
  $('#star').textContent=note?.star?'★ 已收藏':'☆ 收藏'
  $('#move').textContent='目录 / '+(note?.folder||'未分类')
  renderBlocks()
+ if(book?.readonly){
+ for(const id of ['#bar','#del','#star','#move','#new','#history','#commitBook'])$(id).hidden=true
+ $('#title').readOnly=true
+ paintLocks()
+ }
  if(!note)$('#blocks').innerHTML='<p class="empty">新建一篇笔记，或从回收站恢复。</p>'
  scrollTo(0,0)
 }
@@ -1558,7 +1564,7 @@ setInterval(async()=>{
 },6000)
 async function jobResult(result){
  if(!result.job)return result.id
- const errors={unsupported:'此笔记本需要更新的云笺或包含不支持的组件，已停止导入。',invalid:'导入失败，笔记本为空、格式无效或地址不匹配。',advanced:'检查后远程提交发生变化，请重新检查。',duplicate:'此笔记本已关联或正在恢复。',asset:'附件缺失、过大或校验失败，已取消恢复。',commit:'Git 初始化提交失败，请检查 NAS Git 环境。',nonempty:'仓库非空，不能绑定。请使用没有分支和标签的空仓库。',unreachable:'仓库为空、缺少 main 分支或无法访问，请检查地址和权限。',format:'无法识别或初始化 Git 对象格式，请检查 NAS 的 Git 是否支持 SHA-1 和 SHA-256。',denied:'首次推送失败，请检查写权限、分支保护和网络连接。',changed:'仓库状态变化，已取消绑定。',local:'NAS Git 初始化失败。'}
+ const errors={unsupported:'此笔记本需要更新的云笺或包含不支持的组件，已停止导入。',invalid:'导入失败，笔记本为空、格式无效或地址不匹配。',advanced:'检查后远程提交发生变化，请重新检查。',duplicate:'此笔记本已关联或正在恢复。',asset:'附件缺失、过大或校验失败，已取消恢复。',commit:'Git 初始化提交失败，请检查 NAS Git 环境。',nonempty:'仓库非空，不能绑定。请使用没有分支和标签的空仓库。',unreachable:'仓库为空、缺少 main 分支或无法访问，请检查地址、认证方式及 Token 权限。',format:'无法识别或初始化 Git 对象格式，请检查 NAS 的 Git 是否支持 SHA-1 和 SHA-256。',denied:'首次推送失败，请检查写权限、分支保护和网络连接。',changed:'仓库状态变化，已取消绑定。',local:'NAS Git 初始化失败。'}
  for(let i=0;i<180;i++){
  await delay(1000)
  const j=await (await request('job/'+result.job)).json()
@@ -1611,7 +1617,8 @@ async function refreshBooks(){
  $('#backup').title='导出「'+book.name+'」为 PDF，不含回收站'
  const shelf=$('#shelf')
  shelf.replaceChildren()
- $('#commitBook').hidden=$('#history').hidden=!book.url
+ $('#commitBook').hidden=$('#history').hidden=!book.url||!!book.readonly
+ if(book.readonly)$('#new').hidden=true
  const panel=$('#booksList');panel.replaceChildren()
  for(const x of books){
  const row=document.createElement('div')
@@ -1620,7 +1627,7 @@ async function refreshBooks(){
  const pick=button(row,(active?'▾  ':'▸  ')+x.name,()=>active?$('#manage').click():switchBook(x.id),x.name+' · '+'Git'+' #'+x.id)
  pick.setAttribute('aria-current',String(active))
  button(row,'PDF',()=>exportBook(x),'导出「'+x.name+'」 #'+x.id+' · 导出 PDF')
- const status=x.url?x.err?gitError(x):x.queued?'提交中':x.legacy?'待确认升级':x.pushed===x.rev?'已同步':'待提交':'普通'
+ const status=x.readonly?'只读':x.url?x.err?gitError(x):x.queued?'提交中':x.legacy?'待确认升级':x.pushed===x.rev?'已同步':'待提交':'普通'
  const btn=button(panel,x.name+'　·　'+status,()=>switchBook(x.id))
  btn.classList.toggle('on',x.id===bookId)
  }
@@ -1628,7 +1635,8 @@ async function refreshBooks(){
  const info=$('#gitInfo')
  showError(book)
  info.replaceChildren()
- if(book.url){
+ if(book.readonly){info.textContent=book.url+' · 匿名只读，可导出 PDF'}
+ else if(book.url){
  info.textContent=(book.err?gitError(book)+'，请检查 NAS Git 环境及仓库权限。':'')+book.url+(book.legacy?'　旧格式仅在缓存中转换，确认升级前不会自动推送。':book.daily?'　每天 '+book.daily+' 自动提交（NAS 时间）':'　自动提交已关闭')
  if(book.legacy||book.pushed!==book.rev)button(info,book.legacy?'确认升级并提交':book.err?'重试上次提交':book.queued?'提交中…':'提交并推送',submitGit)
   }else info.textContent='请新建笔记本或从 Git 导入'
@@ -1647,10 +1655,29 @@ function resetCheck(){
  $('#repoPreview').hidden=true
  if(recovering)$('#submitBook').textContent='检查仓库'
 }
-$('#gitUrl').oninput=()=>{resetCheck();message.textContent=''}
+const authMode=$('#gitAuth'),gitUser=$('#gitUser'),gitToken=$('#gitToken')
+function updateAuth(){
+ authMode.querySelector('[value=public]').disabled=!recovering
+ if(!recovering&&authMode.value==='public')authMode.value='env'
+ const token=authMode.value==='token'
+ $('#gitLogin').hidden=!token
+ gitUser.required=gitToken.required=token
+ if(!token)gitToken.value=''
+ resetCheck()
+ message.textContent=''
+}
+authMode.onchange=updateAuth
+gitUser.oninput=gitToken.oninput=resetCheck
+ui.addEventListener('close',()=>{gitToken.value='';gitUser.value='';resetCheck()})
+$('#gitUrl').oninput=()=>{
+ gitToken.value=''
+ if($('#gitUrl').value.trim().startsWith('git@'))authMode.value='env'
+ updateAuth()
+}
 function bookMode(recover=false){
  const bind=recover
  recovering=recover
+ updateAuth()
  $('#recoverMode').classList.toggle('on',recover)
  $('#recoveryHelp').hidden=!recover
  $('#normalHelp').hidden=recover
@@ -1677,6 +1704,12 @@ $('#bookForm').onsubmit=async e=>{
  const name=$('#bookName').value.trim(),url=$('#gitUrl').value.trim()
  if(!binding&&!name){message.textContent='请填写笔记本名称';return}
  if(!url){message.textContent='请填写 Git 地址';return}
+ const auth={'X-YJ-Auth':authMode.value}
+ if(authMode.value!=='env'&&!url.startsWith('https://')){message.textContent='请使用 HTTPS 地址';return}
+ if(authMode.value==='token'){
+ auth['X-YJ-User']=gitUser.value.trim()
+ auth['X-YJ-Token']=gitToken.value.trim()
+ }
  if(!recovering&&!confirm('确认在空仓库 '+url+' 中初始化笔记本「'+name+'」？'))return
  working=true;ui.inert=true
  let open
@@ -1685,25 +1718,25 @@ $('#bookForm').onsubmit=async e=>{
  if(recovering){
  const restore=checkedRepo?.url===url
  message.textContent=restore?'正在导入笔记本…':'正在检查 main 分支、笔记和附件…'
- const result=await (await request(restore?'git-recover':'git-check',JSON.stringify({url,name:restore?checkedRepo.commit:''}))).json()
+ const result=await (await request(restore?'git-recover':'git-check',JSON.stringify({url,name:restore?checkedRepo.commit:''}),bookId,auth)).json()
  const data=await jobResult(result)
  if(restore)open=data
  else{
  checkedRepo={...data,url}
  const panel=$('#repoPreview')
- panel.textContent=(data.legacy?'旧格式将仅在缓存中转换，首次推送需要确认。\n':'')+data.name+' · '+data.count+' 篇（含回收站）\n分支 main\n导入后，后续编辑会推送到此仓库。'
+ panel.textContent=(data.legacy?'旧格式将仅在缓存中转换，首次推送需要确认。\n':'')+data.name+' · '+data.count+' 篇（含回收站）\n分支 main\n'+(authMode.value==='public'?'仅供阅读与 PDF 导出。':'导入后，后续编辑会推送到此仓库。')
  panel.hidden=false
  $('#submitBook').textContent='确认导入并关联'
  message.textContent=''
  }
  }else{
  message.textContent='正在校验仓库及写入权限…'
- const result=await (await request('create',JSON.stringify({name,url}))).json()
+ const result=await (await request('create',JSON.stringify({name,url}),bookId,auth)).json()
  open=await jobResult(result)
  }
  }catch(err){resetCheck();message.textContent=err.message}
  finally{working=false;ui.inert=false}
- if(open)await switchBook(open)
+ if(open){gitToken.value='';await switchBook(open)}
 }
 ui.oncancel=e=>{if(working)e.preventDefault()}
 setInterval(()=>{if(!connected&&ui.open&&!working&&!binding&&!$('#bookName').value&&!$('#gitUrl').value)refreshBooks().catch(()=>{})},6000)
@@ -1800,7 +1833,7 @@ async function start(){
  button(box,'新建笔记本',()=>$('#manage').click())
  }
  ready=true;$('article').inert=$('aside').inert=false
- state('共享缓存');connect()
+ state(book.readonly?'匿名只读':'共享缓存');connect()
  }catch(e){state('无法加载 · '+e.message,true)}
 }
 $('#retry').onclick=()=>!ready?start():dirty?flush():location.reload()

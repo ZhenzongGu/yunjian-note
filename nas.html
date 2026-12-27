@@ -31,6 +31,12 @@
 <form id="bookForm">
 <label id="bookLabel">笔记本名称<input id="bookName" required maxlength="70" placeholder="例如：NoC 设计"></label>
 <label><span id="gitLabel">空 Git 仓库地址（必填）</span><input required id="gitUrl" maxlength="600" placeholder="https://host/team/repo.git 或 git@host:team/repo.git"></label>
+<label>认证方式<select id="gitAuth"><option value="env">NAS 环境（SSH / HTTPS）</option><option value="token">HTTPS + Token</option><option value="public">HTTPS 匿名 · 只读</option></select></label>
+<div id="gitLogin" hidden>
+<label>Git 用户名<input id="gitUser" autocomplete="off" maxlength="128" spellcheck="false"></label>
+<label>访问令牌（Token）<input type="password" id="gitToken" maxlength="1024" autocomplete="new-password" spellcheck="false"></label>
+<small>只向可信 Git 主机提供仓库专用令牌。凭据留在 NAS 进程内存，重启即清除。所有访问者均可使用本册的推送权限。</small>
+</div>
 <p id="recoveryHelp" hidden>请填写可信的云笺仓库原地址。检查 main 分支、笔记和附件后，可导入为独立笔记本并继续同步。空仓库、空笔记本和格式错误的仓库不能导入。</p><p id="normalHelp">仅接受可写的空 Git 仓库。创建仓库时不要添加 README、许可证或 .gitignore，也不能有分支或标签。首次同步会创建一篇空白笔记。</p>
 <div id="repoPreview" hidden></div><button class="primary" id="submitBook">创建笔记本</button>
 </form>

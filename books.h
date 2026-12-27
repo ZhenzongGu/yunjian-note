@@ -2,9 +2,9 @@ static const char *refs="SELECT DISTINCT f.hash,f.data FROM json_each(?1) n JOIN
 static void schema(void){
  sql("PRAGMA journal_mode=WAL; BEGIN IMMEDIATE;"
  "CREATE TABLE IF NOT EXISTS files(hash TEXT PRIMARY KEY,data BLOB NOT NULL);"
- "CREATE TABLE IF NOT EXISTS books(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,doc TEXT NOT NULL DEFAULT '[]',rev INTEGER DEFAULT 1,url TEXT NOT NULL UNIQUE,repo TEXT,pushed INTEGER DEFAULT 0,legacy INTEGER NOT NULL DEFAULT 0,manifest TEXT NOT NULL,err TEXT DEFAULT '');"
+ "CREATE TABLE IF NOT EXISTS books(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,doc TEXT NOT NULL DEFAULT '[]',rev INTEGER DEFAULT 1,url TEXT NOT NULL UNIQUE,repo TEXT,pushed INTEGER DEFAULT 0,legacy INTEGER NOT NULL DEFAULT 0,readonly INTEGER DEFAULT 0,manifest TEXT NOT NULL,err TEXT DEFAULT '');"
  "CREATE TABLE IF NOT EXISTS history(id INTEGER PRIMARY KEY,book INTEGER,doc TEXT,stamp INTEGER DEFAULT(unixepoch()));"
- "CREATE TABLE IF NOT EXISTS jobs(id INTEGER PRIMARY KEY AUTOINCREMENT,target INTEGER,name TEXT,url TEXT,status TEXT DEFAULT 'pending',result INTEGER);"
+ "CREATE TABLE IF NOT EXISTS jobs(id INTEGER PRIMARY KEY AUTOINCREMENT,target INTEGER,name TEXT,url TEXT,auth TEXT NOT NULL DEFAULT '',status TEXT DEFAULT 'pending',result INTEGER);"
  "CREATE TABLE IF NOT EXISTS links(book INTEGER PRIMARY KEY,uuid TEXT UNIQUE,oid TEXT DEFAULT '');"
  "CREATE TABLE IF NOT EXISTS pending(book INTEGER PRIMARY KEY,rev INTEGER,doc TEXT,msg TEXT,retry INTEGER);"
  "CREATE TABLE IF NOT EXISTS schedule(day TEXT,at TEXT);"
@@ -40,9 +40,27 @@ static void create_book(Req *r,int book,const char *body,int len){
  if((book==0&&!*name)||(book==-3&&((strlen(name)!=40&&strlen(name)!=64)||strlen(name)!=(size_t)sqlite3_column_bytes(q,0)||strspn(name,"0123456789abcdef")!=strlen(name)))||strlen(name)>240||strlen(url)>600||strlen(url)!=(size_t)sqlite3_column_bytes(q,1)||!*url||!valid_url(url)){
  sqlite3_finalize(q);return reply(r,400,"\"请填写有效的名称及 HTTPS 或 git@主机:路径 格式的地址，不含密码\"");}
  sqlite3_stmt *s;
- s=stmt("INSERT INTO jobs(target,name,url) SELECT ?1,?2,?3 WHERE NOT EXISTS(SELECT 1 FROM books WHERE url=?3 OR (id=?1 AND url IS NOT NULL)) AND NOT EXISTS(SELECT 1 FROM jobs WHERE status='pending' AND (url=?3 OR (target=?1 AND ?1>0)))");
+ struct evkeyvalq *h=evhttp_request_get_input_headers(r);
+ const char *mode=evhttp_find_header(h,"X-YJ-Auth"),*user=evhttp_find_header(h,"X-YJ-User"),*token=evhttp_find_header(h,"X-YJ-Token");
+ const char *auth="";
+ Secret *secret=NULL;
+ if(mode&&strcmp(mode,"env")){
+  if(strncmp(url,"https://",8)){sqlite3_finalize(q);return reply(r,400,"\"请使用 HTTPS 仓库地址\"");}
+  if(!strcmp(mode,"public")&&book<0)auth="public";
+  else if(!strcmp(mode,"token")&&user&&*user&&strlen(user)<=128&&
+          strspn(user,"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_@.-+")==strlen(user)&&
+          token&&*token&&strlen(token)<=1024&&strspn(token,"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-.~+/=")==strlen(token)){
+   secret=remember(user,token);
+   if(!secret){sqlite3_finalize(q);return reply(r,503,"{}");}
+   auth=secret->key;
+  }else{sqlite3_finalize(q);return reply(r,400,"\"请检查认证方式、用户名和 Token\"");}
+ }
+ s=stmt("INSERT INTO jobs(target,name,url,auth) SELECT ?1,?2,?3,?4 WHERE NOT EXISTS(SELECT 1 FROM books WHERE url=?3 OR (id=?1 AND url IS NOT NULL)) AND NOT EXISTS(SELECT 1 FROM jobs WHERE status='pending' AND (url=?3 OR (target=?1 AND ?1>0)))");
  sqlite3_bind_int(s,1,book);sqlite3_bind_text(s,2,name,-1,SQLITE_TRANSIENT);sqlite3_bind_text(s,3,url,-1,SQLITE_TRANSIENT);
+ sqlite3_bind_text(s,4,auth,-1,SQLITE_TRANSIENT);
  sqlite3_finalize(q);
- if(!finish(s)||!sqlite3_changes(db))return reply(r,422,"\"该仓库或笔记本已绑定，或正在校验\"");
+ if(!finish(s)||!sqlite3_changes(db)){if(secret)forget(secret);return reply(r,422,"\"该仓库或笔记本已绑定，或正在校验\"");
+ }
+ if(secret){secret->job=sqlite3_last_insert_rowid(db);secret->next=vault;vault=secret;}
  number(r,"job",sqlite3_last_insert_rowid(db));
 }

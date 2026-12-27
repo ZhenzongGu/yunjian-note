@@ -8,7 +8,7 @@ static int git_process(int trace,int output,const char *path,const char *const a
  pid_t pid=fork();
  if(pid<0)return -1;
  if(!pid){
- if(chdir(path))_exit(126);
+ if(!git_environment()||chdir(path))_exit(126);
  int fd=open("/dev/null",O_RDWR);
  if(fd<0)_exit(126);
  for(int n=0;n<3;n++)dup2(fd,n);
@@ -112,6 +112,18 @@ static int recover_assets(const char *dir,const char *doc){
  }
  sqlite3_finalize(q);return ok&&rc==SQLITE_DONE;
 }
+// Permit only an exact host/path match across the two accepted transports.
+static int same_repository(char *saved,const char *url){
+ if(!strcmp(saved,url))return 1;
+ if(!valid_url(saved))return 0;
+ if(!strncmp(saved,"git@",4)&&!strncmp(url,"https://",8)){
+  *strchr(saved+4,':')='/';return !strcmp(saved+4,url+8);
+ }
+ if(!strncmp(saved,"https://",8)&&!strncmp(url,"git@",4)){
+  *strchr(saved+8,'/')=':';return !strcmp(saved+8,url+4);
+ }
+ return 0;
+}
 static const char *recover_git(char *dir,const char *url,int jobid,int preview,const char *expected){
  if(!mkdtemp(dir))return "local";
  const char *status="local";
@@ -134,7 +146,8 @@ static const char *recover_git(char *dir,const char *url,int jobid,int preview,c
  if(git(dir,"update-ref","refs/heads/main","FETCH_HEAD")||git(dir,"read-tree","HEAD")||!head_id(dir,oid))goto done;
  if(!preview&&strcmp(expected,oid)){status="advanced";goto done;}
  meta=object_data(dir,".yunjian",700,&n);
- if(!meta||n!=(int)strlen(url)+34||strspn(meta,"0123456789abcdef")!=32||meta[32]!='\n'||memcmp(meta+33,url,strlen(url))||meta[n-1]!='\n')goto done;
+ if(!meta||n<=34||memchr(meta,0,n)||strspn(meta,"0123456789abcdef")!=32||meta[32]!='\n'||meta[n-1]!='\n')goto done;
+ meta[n-1]=0;if(!same_repository(meta+33,url))goto done;
  memcpy(uuid,meta,32);uuid[32]=0;
  sqlite3_stmt *s=stmt("SELECT 1 FROM links WHERE uuid=?1");
  sqlite3_bind_text(s,1,uuid,-1,SQLITE_STATIC);
@@ -187,9 +200,9 @@ static const char *recover_git(char *dir,const char *url,int jobid,int preview,c
  sqlite3_bind_int(s,3,count);sqlite3_bind_int(s,4,jobid);sqlite3_bind_int(s,5,legacy);
  status=finish(s)?"preview":"local";
  }else{
- s=stmt("INSERT INTO books(name,url,repo,doc,pushed,legacy,manifest) VALUES(?,?,?,?,1,?,?)");
+ s=stmt("INSERT INTO books(name,url,repo,doc,pushed,legacy,manifest,readonly) VALUES(?,?,?,?,1,?,?,?)");
  sqlite3_bind_text(s,1,name,-1,SQLITE_STATIC);sqlite3_bind_text(s,2,url,-1,SQLITE_STATIC);
- sqlite3_bind_text(s,3,dir,-1,SQLITE_STATIC);sqlite3_bind_text(s,4,doc,n,SQLITE_STATIC);sqlite3_bind_int(s,5,legacy);sqlite3_bind_text(s,6,manifest,-1,SQLITE_STATIC);
+ sqlite3_bind_text(s,3,dir,-1,SQLITE_STATIC);sqlite3_bind_text(s,4,doc,n,SQLITE_STATIC);sqlite3_bind_int(s,5,legacy);sqlite3_bind_text(s,6,manifest,-1,SQLITE_STATIC);sqlite3_bind_int(s,7,!strcmp(git_auth,"public"));
  int ok=finish(s);
  sqlite3_int64 id=sqlite3_last_insert_rowid(db);
  s=stmt("INSERT INTO links VALUES(?,?,?)");
@@ -208,10 +221,11 @@ done:
  return status;
 }
 static int job(void){
- sqlite3_stmt *s=stmt("SELECT id,url,target,name FROM jobs WHERE status='pending' ORDER BY id LIMIT 1");
+ sqlite3_stmt *s=stmt("SELECT id,url,target,name,auth FROM jobs WHERE status='pending' ORDER BY id LIMIT 1");
  if(sqlite3_step(s)!=SQLITE_ROW){sqlite3_finalize(s);return 0;}
  int id=sqlite3_column_int(s,0);char dir[80],url[640];
  snprintf(dir,sizeof dir,"repos/job-%d",id);
+ choose_login(s,4);
  int target=sqlite3_column_int(s,2);
  char expected[65];snprintf(expected,sizeof expected,"%s",sqlite3_column_text(s,3));
  snprintf(url,sizeof url,"%s",sqlite3_column_text(s,1));sqlite3_finalize(s);
@@ -267,12 +281,13 @@ static void enqueue_daily(const char *at){
  sqlite3_stmt *s=stmt("UPDATE schedule SET day=?1 WHERE day<?1");
  sqlite3_bind_text(s,1,date,-1,SQLITE_STATIC);
  if(!finish(s))exit(1);
- if(sqlite3_changes(db))sql("INSERT OR IGNORE INTO pending SELECT id,rev,doc,'每日自动提交',0 FROM books WHERE legacy=0 AND pushed<rev AND url IS NOT NULL");
+ if(sqlite3_changes(db))sql("INSERT OR IGNORE INTO pending SELECT id,rev,doc,'每日自动提交',0 FROM books WHERE readonly=0 AND legacy=0 AND pushed<rev AND url IS NOT NULL");
  sql("COMMIT");strcpy(seen,date);
 }
 static int sync_git(void){
- sqlite3_stmt *s=stmt("SELECT id,p.rev,url,repo,p.doc,uuid,name,p.msg,manifest FROM pending p JOIN books ON p.book=id JOIN links l ON l.book=id WHERE p.retry<=unixepoch() ORDER BY p.retry LIMIT 1");
+ sqlite3_stmt *s=stmt("SELECT id,p.rev,url,repo,p.doc,uuid,name,p.msg,manifest,(SELECT auth FROM jobs WHERE result=p.book AND status='ok') FROM pending p JOIN books ON p.book=id JOIN links l ON l.book=id WHERE readonly=0 AND p.retry<=unixepoch() ORDER BY p.retry LIMIT 1");
  if(sqlite3_step(s)!=SQLITE_ROW){sqlite3_finalize(s);return 0;}
+ choose_login(s,9);
  int id=sqlite3_column_int(s,0),rev=sqlite3_column_int(s,1);
  char *url=strdup((const char*)sqlite3_column_text(s,2)),*dir=strdup((const char*)sqlite3_column_text(s,3)),*doc=strdup((const char*)sqlite3_column_text(s,4));
  char *manifest=strdup((const char*)sqlite3_column_text(s,8));

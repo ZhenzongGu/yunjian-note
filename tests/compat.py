@@ -26,8 +26,8 @@ with tempfile.TemporaryDirectory() as t:
  run('git init --bare --object-format='+fmt+' test.git')
  pathlib.Path('cfg').write_text('[url "file://'+t+'/"]\n insteadOf = https://test.invalid/\n')
  os.environ.update(GIT_CONFIG_GLOBAL=t+'/cfg',GIT_CONFIG_NOSYSTEM='1')
- for name in ['server.c','books.h','git.h','format.h']:
-  pathlib.Path(name).write_text((root/name).read_text().replace('"https:ssh"','"file"'))
+ for name in ['server.c','books.h','git.h','format.h','credentials.h']:
+  pathlib.Path(name).write_text((root/name).read_text().replace('"https:ssh"','"file:https"').replace('if(!ssh&&strchr(host,', 'if(!ssh&&strncmp(host,"127.0.0.2:",10)&&strchr(host,').replace('0123456789.-")]', '0123456789.:-")]'))
  if (root/'deps').is_dir():os.symlink(root/'deps','deps')
  run('bash '+str(root/'compile.sh'))
  def call(key,data=None,code=200):
@@ -126,3 +126,63 @@ with tempfile.TemporaryDirectory() as t:
  try:assert not check('preview')['legacy']
  finally:stop()
  print('V0 migration, explicit consent, V1 round trip, unknown/future rejection OK')
+ # Exercise real git-remote-https with an ephemeral authenticated backend.
+ import http.server,threading,urllib.parse,base64,secrets
+ password=secrets.token_hex(24)
+ public=False
+ class Backend(http.server.BaseHTTPRequestHandler):
+  def log_message(self,*args):pass
+  def do_GET(self):
+   parts=urllib.parse.urlsplit(self.path)
+   wanted='Basic '+base64.b64encode(('tester:'+password).encode()).decode()
+   if not public and self.headers.get('Authorization')!=wanted:
+    self.send_response(401);self.send_header('Content-Length','0');self.send_header('WWW-Authenticate','Basic realm="test"');self.end_headers();return
+   if public:assert 'Authorization' not in self.headers
+   size=self.headers.get('Content-Length','0')
+   env=dict(os.environ,GIT_PROJECT_ROOT=t,GIT_HTTP_EXPORT_ALL='1',PATH_INFO=parts.path,
+    QUERY_STRING=parts.query,REQUEST_METHOD=self.command,CONTENT_TYPE=self.headers.get('Content-Type',''),
+    CONTENT_LENGTH=size,REMOTE_USER='tester',REMOTE_ADDR='127.0.0.2')
+   raw=sp.check_output(['git','http-backend'],input=self.rfile.read(int(size)),env=env)
+   headers,data=raw.split(b'\r\n\r\n',1)
+   self.send_response(200)
+   for line in headers.decode().splitlines():self.send_header(*line.split(': ',1))
+   self.send_header('Content-Length',str(len(data)));self.end_headers();self.wfile.write(data)
+  do_POST=do_GET
+ backend=http.server.ThreadingHTTPServer(('127.0.0.2',0),Backend)
+ ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);ctx.load_cert_chain('certs/nas.pem','certs/nas.key')
+ backend.socket=ctx.wrap_socket(backend.socket,server_side=True)
+ threading.Thread(target=backend.serve_forever,daemon=True).start()
+ os.environ.update(GIT_SSL_CAINFO=t+'/ca.pem',NO_PROXY='127.0.0.2',no_proxy='127.0.0.2')
+ addr='https://127.0.0.2:'+str(backend.server_port)+'/private.git'
+ run('git init --bare private.git')
+ def authorize(value):
+  h.update({'X-YJ-Auth':'token','X-YJ-User':'tester','X-YJ-Token':value})
+ run('./yj.sh cache-init');start()
+ try:
+  authorize('wrong')
+  assert job('create','private')['status']=='unreachable'
+  authorize(password)
+  result=job('create','private');assert result['status']=='ok',result
+  h={k:v for k,v in h.items() if not k.startswith('X-YJ-')}
+  wait()
+  assert run('git --git-dir=private.git show main:notebook.name').strip()==b'private'
+  for file in pathlib.Path('disk').rglob('*'):
+   if file.is_file():assert password.encode() not in file.read_bytes()
+ finally:stop()
+ run('./yj.sh cache-init');start()
+ try:
+  authorize(password)
+  preview=job('git-check')['preview']
+  assert job('git-recover',preview['commit'])['status']=='ok'
+  assert not call('books')[0]['readonly']
+ finally:stop()
+ public=True
+ run('./yj.sh cache-init');start()
+ try:
+  h['X-YJ-Auth']='public'
+  preview=job('git-check')['preview']
+  assert job('git-recover',preview['commit'])['status']=='ok'
+  assert call('books')[0]['readonly']
+  for key in ['notes','push','upgrade','file']:call(key,'blocked',403)
+ finally:stop();backend.shutdown();backend.server_close()
+ print('HTTPS credentials, rejection, queued push, recovery and read-only enforcement OK')

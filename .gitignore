@@ -6,6 +6,7 @@
 !/server.c
 !/books.h
 !/git.h
+!/credentials.h
 !/compile.sh
 !/web.cjs
 !/wave.c

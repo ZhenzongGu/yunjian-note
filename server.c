@@ -54,6 +54,7 @@ static void file(Req *r,const char *path,const char *mime){
 static void version(Req *r,sqlite3_int64 rev){
  char id[40];snprintf(id,sizeof id,"%lld",(long long)rev);header(r,"X-Revision",id);
 }
+#include "credentials.h"
 #include "books.h"
 #include "git.h"
 // Connection-local leases: the HTTP event loop serializes claims and writes.
@@ -176,6 +177,7 @@ static void ws_error(struct bufferevent *bev,short events,void *arg){
 }
 static void ws_tick(evutil_socket_t fd,short what,void *arg){
  (void)fd;(void)what;(void)arg;
+ sweep_logins();
  for(Peer *p=peers,*next;p;p=next){next=p->next;if(p->dead)ws_drop(p);}
  broadcast();
 }
@@ -291,6 +293,11 @@ static void route(Req *r,void *unused){
   int len=evbuffer_get_length(buf);
   const char *body=(const char*)evbuffer_pullup(buf,-1);
   if(!strcmp(p,"/api/leases"))return leases(r,book,rev,body,len);
+  if(!strcmp(p,"/api/notes")||!strcmp(p,"/api/push")||!strcmp(p,"/api/upgrade")||!strcmp(p,"/api/file")){
+   s=stmt("SELECT 1 FROM books WHERE id=? AND readonly=0");sqlite3_bind_int(s,1,book);
+   int allowed=sqlite3_step(s)==SQLITE_ROW;sqlite3_finalize(s);
+   if(!allowed)return reply(r,403,"\"公开仓库以只读方式导入\"");
+  }
   if(!strcmp(p,"/api/notes"))return store(r,body,len,rev,book);
   if(!strcmp(p,"/api/git-check"))return create_book(r,-2,body,len);
   if(!strcmp(p,"/api/git-recover"))return create_book(r,-3,body,len);
@@ -311,7 +318,7 @@ static void route(Req *r,void *unused){
   return reply(r,404,"{}");
  }
  if(!strcmp(p,"/api/rev")){version(r,rev);return reply(r,200,"{}");}
- if(!strcmp(p,"/api/books"))return jsonrow(r,stmt("SELECT json_group_array(json_object('id',id,'name',name,'legacy',legacy,'url',url,'rev',rev,'pushed',pushed,'err',err,'daily',(SELECT at FROM schedule),'queued',EXISTS(SELECT 1 FROM pending WHERE book=books.id))) FROM books"));
+ if(!strcmp(p,"/api/books"))return jsonrow(r,stmt("SELECT json_group_array(json_object('id',id,'name',name,'legacy',legacy,'readonly',readonly,'url',url,'rev',rev,'pushed',pushed,'err',err,'daily',(SELECT at FROM schedule),'queued',EXISTS(SELECT 1 FROM pending WHERE book=books.id))) FROM books"));
  if(!strncmp(p,"/api/job/",9)){
   s=stmt("SELECT json_object('status',status,'id',result,'preview',CASE WHEN status='preview' THEN json(name) END) FROM jobs WHERE id=?");
   sqlite3_bind_int(s,1,atoi(p+9));return jsonrow(r,s);
@@ -387,6 +394,8 @@ static int port_value(const char *key,int fallback){
  return n<=65535?n:-1;
 }
 int main(int argc,char **argv){
+ struct rlimit no_core={0,0};setrlimit(RLIMIT_CORE,&no_core);
+ if(argc==2&&getenv("YJ_ASKPASS"))return askpass(getenv("YJ_ASKPASS"),argv[1]);
  if(!daily_time()){fprintf(stderr,"Invalid Git schedule\n");return 1;}
  if(argc==2&&!strcmp(argv[1],"--version")){puts(YJ_VERSION);return 0;}
  umask(0077);signal(SIGPIPE,SIG_IGN);
@@ -426,7 +435,7 @@ int main(int argc,char **argv){
 
  snprintf(origin_url,sizeof origin_url,"https://%s",authority);
  snprintf(redirect_url,sizeof redirect_url,"%s/",origin_url);
- struct event_base *base=event_base_new();
+ struct event_base *base=event_base_new();http_loop=base;
  SSL_CTX *ctx=load_tls(name);if(!ctx)return 1;
  for(int i=http?0:1;i<2;i++){
   struct evhttp *h=evhttp_new(base);

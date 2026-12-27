@@ -27,8 +27,8 @@ function normalize(a,fresh=false){
 function state(s,failed=false){
  $('#state').textContent=s;$('#state').classList.toggle('error',failed);$('#retry').hidden=!failed
 }
-async function request(url,body,targetBook=bookId){
- const opts={cache:'no-store',signal:AbortSignal.timeout(60000),headers:{'X-Book':String(targetBook),'X-Editor':editorId}}
+async function request(url,body,targetBook=bookId,auth={}){
+ const opts={redirect:'error',cache:'no-store',signal:AbortSignal.timeout(60000),headers:{...auth,'X-Book':String(targetBook),'X-Editor':editorId}}
  if(cacheGeneration)opts.headers['X-Cache-Generation']=cacheGeneration
  if(body!==undefined)Object.assign(opts,{method:'POST',headers:{...opts.headers,'X-Yunjian':'1','If-Match':'"'+rev+'"'},body})
  const r=await fetch('/api/'+url,opts)
@@ -50,6 +50,7 @@ async function remote(){
  return [revision(r),a.length?normalize(a):[]]
 }
 function save(){
+ if(book?.readonly)return
  if(!ready)return
  ids(notes);dirty=true;editTime=Date.now();state('待保存');list()
  clearTimeout(timer);timer=setTimeout(flush,700)
@@ -72,7 +73,7 @@ function changedKeys(){
 }
 function paintLocks(){
  for(const el of document.querySelectorAll('#blocks>section')){
- const blocked=locks[el.leaseKey]===0
+ const blocked=!!book?.readonly||locks[el.leaseKey]===0
  el.inert=blocked
  el.classList.toggle('occupied',blocked)
  el.classList.toggle('editing',locks[el.leaseKey]===1)
@@ -291,6 +292,11 @@ function render(){
  $('#star').textContent=note?.star?'★ 已收藏':'☆ 收藏'
  $('#move').textContent='目录 / '+(note?.folder||'未分类')
  renderBlocks()
+ if(book?.readonly){
+ for(const id of ['#bar','#del','#star','#move','#new','#history','#commitBook'])$(id).hidden=true
+ $('#title').readOnly=true
+ paintLocks()
+ }
  if(!note)$('#blocks').innerHTML='<p class="empty">新建一篇笔记，或从回收站恢复。</p>'
  scrollTo(0,0)
 }
