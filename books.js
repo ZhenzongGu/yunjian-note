@@ -4,6 +4,11 @@ function gitError(x){
  return x.err==='commit'?'Git 本地提交失败':x.err?'Git 推送失败':''
 }
 function showError(x){
+ if(x&&!x.queued){
+ const status=x.pushed===x.rev?'已推送到 Git':'上次提交已推送，仍有新修改'
+ if(!dirty&&['已加入推送队列','本册正在提交，请稍候'].includes($('#state').textContent))state(status)
+ if(message.textContent==='已加入推送队列')message.textContent=status
+ }
  const b=$('#gitError')
  b.hidden=!x?.err
  b.textContent=x?.err?gitError(x)+' · 重试':''
@@ -33,6 +38,26 @@ async function saved(){
  if(dirty)await flush()
  if(dirty)throw Error('存在未保存内容，请先重新同步')
 }
+async function submitGit(){
+ if(working||!bookId)return
+ working=true
+ const tell=text=>{if(ui.open)message.textContent=text;else state(text)}
+ try{
+ await saved()
+ const current=(await (await request('books')).json()).find(x=>x.id===bookId)
+ if(current.pushed===current.rev)return tell('没有待提交的修改')
+ if(current.queued&&!current.err)return tell('本册正在提交，请稍候')
+ const msg=current.queued?'':prompt('提交「'+current.name+'」全册已保存的修改并推送到 Git。提交说明可留空。','')
+ if(msg===null)return
+ if(new TextEncoder().encode(msg).length>600)throw Error('说明超过 600 字节')
+ await saved()
+ const result=await (await request('push',msg.trim())).json()
+ tell(result.queued?'已加入推送队列':'没有待提交的修改')
+ await refreshBooks()
+ }catch(e){tell(e.message)}
+ finally{working=false}
+}
+$('#commitBook').onclick=submitGit
 async function refreshBooks(){
  books=await (await request('books')).json()
  if(sessionStorage.getItem('yj.cache')!==cacheGeneration){
@@ -47,7 +72,7 @@ async function refreshBooks(){
  $('#backup').title='导出「'+book.name+'」为 PDF，不含回收站'
  const shelf=$('#shelf')
  shelf.replaceChildren()
- $('#history').hidden=!book.url
+ $('#commitBook').hidden=$('#history').hidden=!book.url
  const panel=$('#booksList');panel.replaceChildren()
  for(const x of books){
  const row=document.createElement('div')
@@ -56,7 +81,7 @@ async function refreshBooks(){
  const pick=button(row,(active?'▾  ':'▸  ')+x.name,()=>active?$('#manage').click():switchBook(x.id),x.name+' · '+'Git'+' #'+x.id)
  pick.setAttribute('aria-current',String(active))
  button(row,'PDF',()=>exportBook(x),'导出「'+x.name+'」 #'+x.id+' · 导出 PDF')
- const status=x.url?x.err?gitError(x):x.pushed===x.rev?'已同步':'待同步':'普通'
+ const status=x.url?x.err?gitError(x):x.queued?'提交中':x.pushed===x.rev?'已同步':'待提交':'普通'
  const btn=button(panel,x.name+'　·　'+status,()=>switchBook(x.id))
  btn.classList.toggle('on',x.id===bookId)
  }
@@ -65,11 +90,9 @@ async function refreshBooks(){
  showError(book)
  info.replaceChildren()
  if(book.url){
- info.textContent=(book.err?gitError(book)+'，请检查 NAS Git 环境及仓库权限。':'')+book.url+'　停止编辑 5 分钟后自动提交并推送。'
- if(book.pushed!==book.rev)button(info,'立即同步',async()=>{
- try{await saved();await request('push','1');message.textContent='已加入同步队列';await refreshBooks()}catch(e){message.textContent=e.message}
- })
- }else info.textContent='请新建笔记本或从 Git 导入'
+ info.textContent=(book.err?gitError(book)+'，请检查 NAS Git 环境及仓库权限。':'')+book.url+(book.daily?'　每天 '+book.daily+' 自动提交（NAS 时间）':'　自动提交已关闭')
+ if(book.pushed!==book.rev)button(info,book.err?'重试上次提交':book.queued?'提交中…':'提交并推送',submitGit)
+  }else info.textContent='请新建笔记本或从 Git 导入'
 }
 async function switchBook(id){
  if(working)return

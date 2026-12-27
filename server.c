@@ -99,7 +99,7 @@ static void store(Req *r,const char *body,int len,sqlite3_int64 rev,int book){
  if(len>12*MB)return reply(r,413,"{}");
  if(!len||memchr(body,0,len))return reply(r,400,"{}");
  if(!writable(r,book,body,len))return reply(r,423,"{}");
- sqlite3_stmt *s=stmt("UPDATE books SET doc=?1,rev=rev+1,due=unixepoch()+300 WHERE id=?2 AND json_valid(?1) AND json_type(?1)='array' AND NOT EXISTS(SELECT 1 FROM json_each(?1) WHERE json_type(value,'$.title') IS NOT 'text' OR json_type(value,'$.blocks') IS NOT 'array')");
+ sqlite3_stmt *s=stmt("UPDATE books SET doc=?1,rev=rev+1 WHERE id=?2 AND json_valid(?1) AND json_type(?1)='array' AND NOT EXISTS(SELECT 1 FROM json_each(?1) WHERE json_type(value,'$.title') IS NOT 'text' OR json_type(value,'$.blocks') IS NOT 'array')");
  sqlite3_bind_int(s,2,book);
  sqlite3_bind_text(s,1,body,len,SQLITE_STATIC);
  int ok=sqlite3_step(s)==SQLITE_DONE&&sqlite3_changes(db)==1;
@@ -162,16 +162,18 @@ static void route(Req *r,void *unused){
   if(!strcmp(p,"/api/git-recover"))return create_book(r,-3,body,len);
   if(!strcmp(p,"/api/create"))return create_book(r,0,body,len);
   if(!strcmp(p,"/api/push")){
-   s=stmt("UPDATE books SET due=0,err='' WHERE id=? AND url IS NOT NULL");
-   sqlite3_bind_int(s,1,book);if(!finish(s)||!sqlite3_changes(db))return reply(r,400,"{}");
-   return reply(r,200,"{}");
+   if(len>600||(len&&memchr(body,0,len)))return reply(r,400,"{}");
+   s=stmt("INSERT INTO pending SELECT id,rev,doc,coalesce(nullif(trim(?2),''),'手动提交'),0 FROM books WHERE id=?1 AND pushed<rev AND url IS NOT NULL ON CONFLICT(book) DO UPDATE SET retry=0");
+   sqlite3_bind_int(s,1,book);sqlite3_bind_text(s,2,body?body:"",len,SQLITE_STATIC);
+   if(!finish(s))return reply(r,500,"{}");
+   return number(r,"queued",sqlite3_changes(db));
   }
   if(len>20*MB)return reply(r,413,"{}");
   if(!strcmp(p,"/api/file"))return asset(r,body,len);
   return reply(r,404,"{}");
  }
  if(!strcmp(p,"/api/rev")){version(r,rev);return reply(r,200,"{}");}
- if(!strcmp(p,"/api/books"))return jsonrow(r,stmt("SELECT json_group_array(json_object('id',id,'name',name,'url',url,'rev',rev,'pushed',pushed,'err',err)) FROM books"));
+ if(!strcmp(p,"/api/books"))return jsonrow(r,stmt("SELECT json_group_array(json_object('id',id,'name',name,'url',url,'rev',rev,'pushed',pushed,'err',err,'daily',(SELECT at FROM schedule),'queued',EXISTS(SELECT 1 FROM pending WHERE book=books.id))) FROM books"));
  if(!strncmp(p,"/api/job/",9)){
   s=stmt("SELECT json_object('status',status,'id',result,'preview',CASE WHEN status='preview' THEN json(name) END) FROM jobs WHERE id=?");
   sqlite3_bind_int(s,1,atoi(p+9));return jsonrow(r,s);
@@ -247,6 +249,7 @@ static int port_value(const char *key,int fallback){
  return n<=65535?n:-1;
 }
 int main(int argc,char **argv){
+ if(!daily_time()){fprintf(stderr,"Invalid Git schedule\n");return 1;}
  umask(0077);signal(SIGPIPE,SIG_IGN);
 
  const char *host=getenv("YJ_HOST");

@@ -195,19 +195,48 @@ static int job(void){
  s=stmt("INSERT INTO links(book,uuid) SELECT result,lower(hex(randomblob(16))) FROM jobs WHERE id=?");
  sqlite3_bind_int(s,1,id);if(!finish(s))exit(1);
  }
+ if(!strcmp(status,"ok")){
+ s=stmt("INSERT INTO pending SELECT id,rev,doc,'初始化笔记本',0 FROM books WHERE id=(SELECT result FROM jobs WHERE id=?)");
+ sqlite3_bind_int(s,1,id);if(!finish(s))exit(1);
+ }
  s=stmt("UPDATE jobs SET status=? WHERE id=?");sqlite3_bind_text(s,1,status,-1,SQLITE_STATIC);sqlite3_bind_int(s,2,id);
  if(!finish(s))exit(1);
  sql("COMMIT");return 1;
 }
+static const char *daily_time(void){
+ const char *enabled=getenv("YJ_GIT_AUTO_COMMIT"),*at=getenv("YJ_GIT_COMMIT_TIME");
+ if(!at)at="23:00";
+ if((enabled&&strcmp(enabled,"true")&&strcmp(enabled,"false"))||
+ strlen(at)!=5||at[2]!=':'||strspn(at,"0123456789")!=2||
+ strspn(at+3,"0123456789")!=2||atoi(at)>23||atoi(at+3)>59)return NULL;
+ return enabled&&!strcmp(enabled,"false")?"":at;
+}
+static void enqueue_daily(const char *at){
+ if(!*at)return;
+ time_t now=time(NULL);struct tm local;
+ localtime_r(&now,&local);
+ char clock[6],date[12];
+ strftime(clock,sizeof clock,"%H:%M",&local);
+ strftime(date,sizeof date,"%Y-%m-%d",&local);
+ static char seen[12];
+ if(strcmp(clock,at)<0||!strcmp(seen,date))return;
+ sql("BEGIN IMMEDIATE");
+ sqlite3_stmt *s=stmt("UPDATE schedule SET day=?1 WHERE day<?1");
+ sqlite3_bind_text(s,1,date,-1,SQLITE_STATIC);
+ if(!finish(s))exit(1);
+ if(sqlite3_changes(db))sql("INSERT OR IGNORE INTO pending SELECT id,rev,doc,'每日自动提交',0 FROM books WHERE pushed<rev AND url IS NOT NULL");
+ sql("COMMIT");strcpy(seen,date);
+}
 static int sync_git(void){
- sqlite3_stmt *s=stmt("SELECT id,rev,url,repo,doc,uuid,name FROM books JOIN links ON book=id WHERE url IS NOT NULL AND (pushed<rev OR oid='') AND due<=unixepoch() ORDER BY due LIMIT 1");
+ sqlite3_stmt *s=stmt("SELECT id,p.rev,url,repo,p.doc,uuid,name,p.msg FROM pending p JOIN books ON p.book=id JOIN links l ON l.book=id WHERE p.retry<=unixepoch() ORDER BY p.retry LIMIT 1");
  if(sqlite3_step(s)!=SQLITE_ROW){sqlite3_finalize(s);return 0;}
  int id=sqlite3_column_int(s,0),rev=sqlite3_column_int(s,1);
  char *url=strdup((const char*)sqlite3_column_text(s,2)),*dir=strdup((const char*)sqlite3_column_text(s,3)),*doc=strdup((const char*)sqlite3_column_text(s,4));
+ char *message=strdup((const char*)sqlite3_column_text(s,7));
  char *name=strdup((const char*)sqlite3_column_text(s,6));
  char uuid[33],oid[41];snprintf(uuid,sizeof uuid,"%s",sqlite3_column_text(s,5));
  sqlite3_finalize(s);
- if(!doc||!dir||!url||!name)exit(1);
+ if(!doc||!dir||!url||!name||!message)exit(1);
  int ok=write_data(dir,"notebook.name",name,strlen(name))&&marker(dir,uuid,url)&&write_data(dir,"notes.json",doc,strlen(doc));
  s=stmt(refs);sqlite3_bind_text(s,1,doc,-1,SQLITE_STATIC);
  char folder[160];snprintf(folder,sizeof folder,"%s/assets",dir);
@@ -218,22 +247,25 @@ static int sync_git(void){
  ok=hash&&strlen(hash)==64&&strspn(hash,"0123456789abcdef")==64&&write_data(folder,hash,sqlite3_column_blob(s,1),sqlite3_column_bytes(s,1));
  }
  ok=ok&&rc==SQLITE_DONE;sqlite3_finalize(s);
- char msg[90];snprintf(msg,sizeof msg,"Save notebook %d revision %d",id,rev);
  const char *failure="commit";
- if(ok)ok=!git(dir,"add","--ignore-removal","--","notebook.name",".yunjian","notes.json","assets")&&(!git(dir,"diff","--cached","--quiet")||!git(dir,"commit","-m",msg))&&head_id(dir,oid);
+ if(ok)ok=!git(dir,"add","--ignore-removal","--","notebook.name",".yunjian","notes.json","assets")&&(!git(dir,"diff","--cached","--quiet")||!git(dir,"commit","-m",message))&&head_id(dir,oid);
  if(ok){failure="push";ok=!git(dir,"push",url,"HEAD:refs/heads/main");}
  sql("BEGIN IMMEDIATE");
  if(ok){
- s=stmt("UPDATE links SET oid=? WHERE book=?");sqlite3_bind_text(s,1,oid,-1,SQLITE_STATIC);sqlite3_bind_int(s,2,id);if(!finish(s))exit(1);
+ s=stmt("UPDATE links SET oid=?1 WHERE book=?2 AND oid!=?1");sqlite3_bind_text(s,1,oid,-1,SQLITE_STATIC);sqlite3_bind_int(s,2,id);if(!finish(s))exit(1);
+ if(sqlite3_changes(db)){
  s=stmt("INSERT INTO history(book,doc) VALUES(?,?)");
  sqlite3_bind_int(s,1,id);sqlite3_bind_text(s,2,doc,-1,SQLITE_STATIC);if(!finish(s))exit(1);
  s=stmt("DELETE FROM history WHERE book=?1 AND id NOT IN(SELECT id FROM history WHERE book=?1 ORDER BY id DESC LIMIT 100)");
  sqlite3_bind_int(s,1,id);finish(s);
  }
- s=stmt(ok?"UPDATE books SET pushed=?2,err='' WHERE id=?1":"UPDATE books SET err=?2,due=unixepoch()+300 WHERE id=?1");
+ }
+ s=stmt(ok?"DELETE FROM pending WHERE book=?":"UPDATE pending SET retry=unixepoch()+300 WHERE book=?");
+ sqlite3_bind_int(s,1,id);if(!finish(s))exit(1);
+ s=stmt(ok?"UPDATE books SET pushed=?2,err='' WHERE id=?1":"UPDATE books SET err=?2 WHERE id=?1");
  sqlite3_bind_int(s,1,id);if(ok)sqlite3_bind_int(s,2,rev);else sqlite3_bind_text(s,2,failure,-1,SQLITE_STATIC);if(!finish(s))exit(1);
  sql("COMMIT");
- free(name);free(doc);free(dir);free(url);return 1;
+ free(message);free(name);free(doc);free(dir);free(url);return 1;
 }
 static int worker(void){
  mkdir("repos",0700);
@@ -242,5 +274,8 @@ static int worker(void){
  setenv("GIT_ALLOW_PROTOCOL","https:ssh",1);
  setenv("GIT_TERMINAL_PROMPT","0",1);
  setenv("GIT_SSH_COMMAND","ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ForwardAgent=no",1);
- for(;;){int active=job();if(!sync_git()&&!active)sleep(2);}
+ const char *at=daily_time();
+ sqlite3_stmt *config=stmt("UPDATE schedule SET at=?");
+ sqlite3_bind_text(config,1,at,-1,SQLITE_STATIC);if(!finish(config))return 1;
+ for(;;){enqueue_daily(at);int active=job();if(!sync_git()&&!active)sleep(2);}
 }

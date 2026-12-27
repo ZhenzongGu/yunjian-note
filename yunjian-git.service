@@ -6,7 +6,8 @@ PartOf=yunjian.service
 [Service]
 StandardOutput=append:%h/yunjian/yunjian.log
 StandardError=inherit
-Environment=YJ_CACHE=%t/yunjian-cache
+Environment=YJ_CACHE=%t/yunjian-cache/current
+EnvironmentFile=-%h/yunjian/yunjian.env
 WorkingDirectory=%h/yunjian
 ExecStart=%h/yunjian/yunjian worker
 UMask=0077

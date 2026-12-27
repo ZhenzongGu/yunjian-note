@@ -30,11 +30,11 @@ check(){
   mkdir -p certs
   [[ -s certs/nas.pem && -s certs/nas.key ]] || die '请放入 certs/nas.pem（完整证书链）和 certs/nas.key（对应私钥）'
   chmod 600 certs/nas.key
-  unset YJ_CACHE_DIR YJ_HOST YJ_NAME YJ_HTTPS_PORT YJ_HTTP_PORT
+  unset YJ_GIT_AUTO_COMMIT YJ_GIT_COMMIT_TIME YJ_CACHE_DIR YJ_HOST YJ_NAME YJ_HTTPS_PORT YJ_HTTP_PORT
   if [[ -f yunjian.env ]]; then
     while IFS= read -r line || [[ -n "$line" ]]; do
       [[ -z "$line" || "$line" == \#* ]] && continue
-      [[ "$line" =~ ^YJ_CACHE_DIR=/[[:alnum:]_./-]+$ || "$line" =~ ^YJ_(HOST|NAME|HTTPS_PORT|HTTP_PORT)=[a-z0-9.-]+$ ]] || die 'yunjian.env 配置项无效'
+      [[ "$line" =~ ^YJ_GIT_AUTO_COMMIT=(true|false)$ || "$line" =~ ^YJ_GIT_COMMIT_TIME=[0-9]{2}:[0-9]{2}$ || "$line" =~ ^YJ_CACHE_DIR=/[[:alnum:]_./-]+$ || "$line" =~ ^YJ_(HOST|NAME|HTTPS_PORT|HTTP_PORT)=[a-z0-9.-]+$ ]] || die 'yunjian.env 配置项无效'
       export "$line"
     done < yunjian.env
   fi
@@ -81,6 +81,8 @@ case "${1:-help}" in
     if [[ -n "${1:-}" ]]; then
       {
         if [[ -n ${YJ_CACHE_DIR:-} ]]; then echo "YJ_CACHE_DIR=$YJ_CACHE_DIR"; fi
+        echo "YJ_GIT_AUTO_COMMIT=${YJ_GIT_AUTO_COMMIT:-true}"
+        echo "YJ_GIT_COMMIT_TIME=${YJ_GIT_COMMIT_TIME:-23:00}"
         echo "YJ_HOST=${YJ_HOST:-127.0.0.1}"
         if [[ -n ${YJ_NAME:-} ]]; then echo "YJ_NAME=$YJ_NAME"; fi
         echo "YJ_HTTPS_PORT=${YJ_HTTPS_PORT:-10443}"
