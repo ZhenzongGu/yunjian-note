@@ -42,6 +42,7 @@
 
 !/format.h
 !/AGENTS.md
+!/CHANGELOG.md
 !/COMPATIBILITY.md
 !/check-release.sh
 !/tests/
